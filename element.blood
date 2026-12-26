@@ -336,6 +336,7 @@ pub fn Window.render<E: IntoElement>(mut window: Window, move element: E) -> Pai
     let _ = tree.compute_layout(requested.layout_id, size<AvailableSpace>(.Definite(viewport.width.value), .Definite(viewport.height.value)))?
     let prepared = requested.prepaint(tree, window)?
     let frame = prepared.paint_into(mut window.scene)
+    update_hitboxes(mut window, frame.hitboxes)
     let _ = window.refresh()
     frame
 }

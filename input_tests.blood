@@ -1,0 +1,194 @@
+namespace bloodui
+
+test "keystroke parsing preserves modifiers and distinguishes text from named keys" {
+    let command = Keystroke.parse("ctrl-shift-p")?
+    assert command.key == "p" && command.modifiers.control && command.modifiers.shift
+    assert command.key_char.is_none()
+    let platform = Keystroke.parse("cmd-k")?
+    assert platform.key == "k" && platform.modifiers.platform
+    assert Keystroke.parse("enter")?.key_char.is_none()
+    assert Keystroke.parse("a")?.key_char == .Some("a")
+    assert Keystroke.parse("é")?.key_char == .Some("é")
+    assert Keystroke.parse("fn-alt-f2")?.modifiers == Modifiers { function: true, alt: true }
+    assert (try { Keystroke.parse("")? }) is .Err(.MissingKey)
+    assert (try { Keystroke.parse("ctrl-")? }) is .Err(.MissingKey)
+    assert (try { Keystroke.parse("bogus-k")? }) is .Err(.UnknownModifier)
+    assert (try { Keystroke.parse("ctrl-control-k")? }) is .Err(.DuplicateModifier)
+    assert (try { Keystroke.parse("a b")? }) is .Err(.InvalidKey)
+}
+
+test "keymap ranks active context depth, specificity and last registration" {
+    let keymap = Keymap.new()
+    let desktop = KeyContext.new()
+    desktop.add("desktop")
+    let editor = KeyContext.new()
+    editor.add("editor")
+    editor.set("mode", "insert")
+    let predicate = KeyPredicate.All([.Has("editor"), .Equals { key: "mode", value: "insert" }])
+    assert editor.matches(predicate) && !desktop.matches(predicate)
+    assert editor.matches(.Any([.Missing("editor"), .NotEquals { key: "mode", value: "normal" }]))
+    let sequence: Vec<Keystroke> = [Keystroke.parse("cmd-k")?]
+    assert !keymap.add(KeyBinding { sequence: [], action: "invalid" })
+    assert keymap.add(KeyBinding { sequence: sequence.clone(), action: "global" })
+    assert keymap.add(KeyBinding { sequence: sequence.clone(), action: "older editor", context: .Some(predicate.clone()) })
+    assert keymap.add(KeyBinding { sequence: sequence.clone(), action: "newer editor", context: .Some(predicate) })
+    assert keymap.add(KeyBinding { sequence: sequence.clone(), action: "shallow", context: .Some(.All([.Has("desktop"), .Missing("mode"), .Missing("editor")])) })
+    assert keymap.add(KeyBinding { sequence: sequence.clone(), action: "less specific", context: .Some(.Has("editor")) })
+    let contexts: Vec<KeyContext> = [desktop.clone(), editor]
+    assert keymap.match_keystrokes(sequence, contexts) is .Action(name) && name == "newer editor"
+    assert keymap.match_keystrokes(sequence, [desktop]) is .Action(name) && name == "shallow"
+    let empty: Vec<KeyContext> = []
+    assert keymap.match_keystrokes(sequence, empty) is .Action(name) && name == "global"
+    assert keymap.match_keystrokes([], empty) is .None
+    let binding = KeyBinding.parse("ctrl-x ctrl-s", "save")?
+    let prefix: Vec<Keystroke> = [Keystroke.parse("ctrl-x")?]
+    assert keymap.add(binding)
+    assert keymap.match_keystrokes(prefix, empty) is .Pending
+    assert keymap.match_keystrokes([prefix[0].clone(), Keystroke.parse("ctrl-s")?], empty) is .Action(name) && name == "save"
+    assert (try { KeyBinding.parse(" ", "empty")? }) is .Err(.MissingKey)
+}
+
+@derive(Copy)
+priv struct InputTrace { priv value: u64 }
+impl Global for InputTrace { fn key() -> str { "bloodui.tests.input_trace" } }
+
+priv fn trace_input(mut app: App, digit: u64) {
+    let _ = app.update_global<InputTrace, ()> { state, _ => state.value = state.value * 10 + digit } ?? ()
+}
+
+priv fn trace_capture(mut app: App, mut _: ActionDispatch, id: FocusId) {
+    trace_input(mut app, id.value + 1)
+}
+
+priv fn trace_bubble(mut app: App, mut _: ActionDispatch, id: FocusId) {
+    trace_input(mut app, id.value + 4)
+}
+
+priv fn stop_action(mut app: App, mut event: ActionDispatch, _: FocusId) {
+    trace_input(mut app, 9)
+    event.stop_propagation()
+}
+
+test "focus dispatch captures and bubbles in path order and stops immediately" {
+    let app = App.new()
+    defer app.close()
+    app.set_global(InputTrace { value: 0 })?
+    let focus = FocusMap.new()
+    let root = focus.add(.None)?
+    let target = focus.add(.Some(root))?
+    let sibling = focus.add(.Some(root))?
+    let missing = FocusHandle { id: FocusId { value: 42 } }
+    assert (try { focus.add(.Some(missing))? }) is .Err(.UnknownHandle)
+    assert !focus.focus(missing)
+    assert focus.focus(target) && target.is_focused(focus)
+    assert root.contains_focused(focus) && !sibling.contains_focused(focus)
+    assert focus.path() == [root.id, target.id]
+    assert focus.on_action(root, "run", .Capture, trace_capture)
+    assert focus.on_action(target, "run", .Capture, trace_capture)
+    assert focus.on_action(target, "run", .Bubble, trace_bubble)
+    assert focus.on_action(root, "run", .Bubble, trace_bubble)
+    assert focus.on_action(sibling, "run", .Capture, trace_capture)
+    let delivered = focus.dispatch_action("run", mut app)
+    assert delivered.target() == .Some(target.id) && !delivered.propagation_stopped()
+    let state = app.get_global<InputTrace>()?
+    assert state.value == 1254
+    assert focus.on_action(root, "stop", .Capture, stop_action)
+    assert focus.on_action(root, "stop", .Capture, trace_capture)
+    assert focus.on_action(target, "stop", .Bubble, trace_bubble)
+    assert focus.dispatch_action("stop", mut app).propagation_stopped()
+    assert app.get_global<InputTrace>()?.value == 12549
+    focus.blur()
+    assert focus.path().is_empty() && !root.contains_focused(focus)
+    assert focus.dispatch_action("run", mut app).target().is_none()
+    assert app.get_global<InputTrace>()?.value == 12549
+}
+
+priv fn trace_mouse(mut app: App, event: MouseDispatch) -> bool {
+    let digit: u64 = match event.event {
+        .Move(_) => 1
+        .Down(_) => 2
+        .Up(_) => 3
+        .Scroll(_) => 4
+    }
+    trace_input(mut app, digit)
+    true
+}
+
+priv fn consume_escape(mut app: App, event: KeyDownEvent, _: Option<FocusId>) -> bool {
+    if event.keystroke.key != "escape" { return false }
+    trace_input(mut app, 7)
+    true
+}
+
+test "headless input hits the topmost clipped element and routes pointer, focus and key actions" {
+    let cx = TestAppContext.new()
+    defer cx.close()
+    let bounds = Bounds.new(point(px(0.0), px(0.0)), size(px(100.0), px(100.0)))
+    let id = cx.open_window(WindowOptions { bounds: .Windowed { bounds }, title: "Input" })?
+    cx.app.set_global(InputTrace { value: 0 })?
+    let parent_id = ElementId.new("parent")
+    let child_id = ElementId.new("child")
+    let parent = cx.update_window(id) { window => window.add_focus(.None)? }?
+    let child = cx.update_window(id) { window => window.add_focus(.Some(parent))? }?
+    let chord = KeyBinding.parse("ctrl-x ctrl-s", "save")?
+    let retry = KeyBinding.parse("enter", "open")?
+    cx.update_window(id) { window =>
+        window.on_mouse(parent_id.clone(), trace_mouse)
+        window.on_mouse(child_id.clone(), trace_mouse)
+        assert window.set_mouse_focus(child_id.clone(), child)
+        assert window.add_key_binding(chord.clone())
+        assert window.add_key_binding(retry.clone())
+        assert window.on_action(child, "save", .Bubble, trace_bubble)
+        window.set_key_down_handler(.Some(consume_escape))
+    }?
+    let root = div().id(parent_id.clone()).size(.Px(50.0), .Px(50.0)).overflow_hidden()
+        .child(div().id(child_id.clone()).size(.Px(20.0), .Px(20.0)).absolute().left(.Px(40.0)).top(.Px(40.0)))
+    let frame = cx.render_window(id, move root)?
+    let inside = point(px(45.0), px(45.0))
+    let outside = point(px(55.0), px(45.0))
+    let hovered = cx.simulate_mouse_move(id, inside)?
+    assert hovered.element == .Some(child_id.clone()) && hovered.handled
+    let (down, up) = cx.simulate_click(id, inside)?
+    assert down.event is .Down(_) && down.handled && down.target == .Some(frame.hitboxes[1].id)
+    assert up.event is .Up(_) && up.handled && up.element == .Some(child_id.clone())
+    let window = cx.window(id)
+    if window is .Some(opened) {
+        assert opened.hovered_hitboxes() == [frame.hitboxes[1].id, frame.hitboxes[0].id]
+        assert opened.focused() == .Some(child.id)
+    } else { assert false }
+    let scroll = cx.simulate_scroll(id, ScrollWheelEvent { position: inside, delta: point(px(0.0), px(3.0)) })?
+    assert scroll.handled && scroll.target == down.target
+    assert cx.simulate_keystroke(id, "ctrl-x")? is .Pending
+    let .Action(action) = cx.simulate_keystroke(id, "ctrl-s")? else { assert false; return }
+    assert action.action() == "save" && action.target() == .Some(child.id)
+    assert cx.simulate_keystroke(id, "ctrl-x")? is .Pending
+    assert cx.simulate_keystroke(id, "enter")? is .Action(action) && action.action() == "open"
+    assert cx.simulate_keystroke(id, "ctrl-x")? is .Pending
+    assert cx.simulate_keystroke(id, "escape")? is .Consumed
+    assert cx.simulate_keystroke(id, "ctrl-s")? is .Unmatched
+    assert cx.simulate_mouse_move(id, outside)?.target.is_none()
+    let opened = cx.window(id)
+    assert opened is .Some(window) && window.hovered_hitboxes().is_empty()
+    assert cx.app.get_global<InputTrace>()?.value == 123457
+    assert (try { cx.simulate_click(WindowId { value: 42 }, inside)? }) is .Err(.MissingWindow)
+    let invalid: Option<KeyDispatch> = try { cx.simulate_keystroke(id, "ctrl-")? }
+    assert invalid.is_none()
+}
+
+test "animations clamp before and after a run and ease each repeating cycle" {
+    let state = (Animation { duration_ms: 100, easing: .Quadratic }).start(20)
+    assert state.delta(0) == 0.0 && !state.is_complete(0)
+    assert state.delta(70) == 0.25 && !state.is_complete(70)
+    assert state.delta(120) == 1.0 && state.is_complete(120)
+    assert state.delta(std.u64.MAX) == 1.0
+    assert Easing.Linear.apply(0.5) == 0.5
+    assert Easing.EaseIn.apply(0.5) == 0.125
+    assert Easing.EaseOut.apply(0.5) == 0.875
+    assert Easing.EaseInOut.apply(0.25) == 0.0625
+    assert Easing.EaseInOut.apply(0.75) == 0.9375
+    let repeat = (Animation { duration_ms: 100, repeat: true }).start(10)
+    assert repeat.delta(110) == 0.0 && !repeat.is_complete(110)
+    assert repeat.delta(160) == 0.5
+    let instant = (Animation { duration_ms: 0, repeat: true }).start(10)
+    assert instant.delta(10) == 1.0 && instant.is_complete(10)
+}
