@@ -23,12 +23,12 @@ pub fn Div.children(move div: Div, move children: Vec<AnyElement>) -> Div {
     div
 }
 
-priv fn request_div(move div: Div, mut tree: LayoutTree, mut system: TextSystem) -> ElementLayout fails { LayoutError } {
+priv fn request_div(move div: Div, mut tree: LayoutTree, mut system: TextSystem, cache: ViewCache) -> ElementLayout fails { LayoutError } {
     let Div { element_id, style, contents } = move div
     let children: Vec<ElementLayout> = []
     let ids: Vec<LayoutId> = []
     for child in move contents {
-        let requested = request_element(move child, mut tree, mut system)?
+        let requested = request_element(move child, mut tree, mut system, cache)?
         ids.push(requested.layout_id)
         children.push(move requested)
     }

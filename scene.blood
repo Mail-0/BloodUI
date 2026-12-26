@@ -345,3 +345,90 @@ priv fn paint_scene_callback(mut scene: Scene, bounds: Bounds<Pixels>, callback:
         }
     }
 }
+
+priv fn shift_bounds(bounds: Bounds<Pixels>, dx: f32, dy: f32) -> Bounds<Pixels> {
+    if dx == 0.0 && dy == 0.0 { return bounds }
+    let o = bounds.origin()
+    Bounds.new(point(px(o.x.value + dx), px(o.y.value + dy)), bounds.size())
+}
+
+priv fn shift_mask(mask: Option<ContentMask>, dx: f32, dy: f32) -> Option<ContentMask> {
+    match mask {
+        .Some(m) => .Some(ContentMask { bounds: shift_bounds(m.bounds, dx, dy) })
+        .None => .None
+    }
+}
+
+priv fn scene_entry_count(scene: Scene) -> u64 { scene.entries.len() }
+
+priv fn scene_slice_primitives(scene: Scene, start: u64) -> Vec<ScenePrimitive> {
+    let out: Vec<ScenePrimitive> = Vec.with_capacity<ScenePrimitive>(if scene.entries.len() > start { scene.entries.len() - start } else { 0 })
+    let i = start
+    while i < scene.entries.len() {
+        out.push(scene.entries[i].primitive.clone())
+        i += 1
+    }
+    out
+}
+
+priv fn scene_replay_primitives(mut scene: Scene, primitives: Vec<ScenePrimitive>, dx: f32, dy: f32) {
+    for prim in primitives {
+        let order = scene.next_draw_order()
+        match prim {
+            .Quad(item) => {
+                let q = item.clone()
+                q.order = order
+                q.bounds = shift_bounds(q.bounds, dx, dy)
+                q.content_mask = shift_mask(q.content_mask, dx, dy)
+                scene.insert_quad(move q)
+            }
+            .Shadow(item) => {
+                let s = item.clone()
+                s.order = order
+                s.bounds = shift_bounds(s.bounds, dx, dy)
+                s.content_mask = shift_mask(s.content_mask, dx, dy)
+                scene.insert_shadow(move s)
+            }
+            .Underline(item) => {
+                let u = item.clone()
+                u.order = order
+                u.bounds = shift_bounds(u.bounds, dx, dy)
+                u.content_mask = shift_mask(u.content_mask, dx, dy)
+                scene.insert_underline(move u)
+            }
+            .MonochromeSprite(item) => {
+                let m = item.clone()
+                m.order = order
+                m.bounds = shift_bounds(m.bounds, dx, dy)
+                m.content_mask = shift_mask(m.content_mask, dx, dy)
+                scene.insert_monochrome_sprite(move m)
+            }
+            .PolychromeSprite(item) => {
+                let p = item.clone()
+                p.order = order
+                p.bounds = shift_bounds(p.bounds, dx, dy)
+                p.content_mask = shift_mask(p.content_mask, dx, dy)
+                scene.insert_polychrome_sprite(move p)
+            }
+            .Path(item) => {
+                let p = item.clone()
+                p.order = order
+                p.bounds = shift_bounds(p.bounds, dx, dy)
+                p.content_mask = shift_mask(p.content_mask, dx, dy)
+                if dx != 0.0 || dy != 0.0 {
+                    for v in mut p.vertices {
+                        v.position = point(px(v.position.x.value + dx), px(v.position.y.value + dy))
+                    }
+                }
+                scene.insert_path(move p)
+            }
+            .Text(item) => {
+                let t = item.clone()
+                t.order = order
+                t.bounds = shift_bounds(t.bounds, dx, dy)
+                t.content_mask = shift_mask(t.content_mask, dx, dy)
+                scene.insert_text_run(move t)
+            }
+        }
+    }
+}

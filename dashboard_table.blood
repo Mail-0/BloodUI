@@ -97,6 +97,40 @@ pub fn DashboardTable.view(table: DashboardTable) -> Div {
         .child(move content)
 }
 
+pub fn DashboardTable.view_cached(table: DashboardTable, cache: ViewCache, scrolled: bool) -> Div {
+    let vw = (table.viewport.width.value * 4.0).to_u64()
+    let header_key = "dashboard.header"
+    let header: AnyElement = if !scrolled && cache.is_cached(header_key, vw) {
+        cached_hit(header_key, vw).w_full().h(.Px(DASHBOARD_HEADER_HEIGHT)).flex_shrink_0().into_element()
+    } else {
+        cached(header_key, vw, dashboard_columns(DASHBOARD_HEADER_HEIGHT).bg(rgb(0xF1F5F9)).child(text("Order  Customer  Status  Progress  Amount"))).into_element()
+    }
+    let content = div().absolute().top(.Px(-table.scroll_y)).left(.Px(0.0)).w_full().flex_col().child(move header)
+    let vh = table.viewport.height.value
+    for row in table.rows {
+        let hovered = table.hovered is .Some(h) && h == row.id
+        let selected = table.selected is .Some(s) && s == row.id
+        let key = "dashboard.row.${row.id}"
+        let version = (if hovered { 1u64 } else { 0u64 }) | (if selected { 2u64 } else { 0u64 }) | (vw << 4)
+        let row_top = DASHBOARD_HEADER_HEIGHT + row.id.to_f32() * DASHBOARD_ROW_HEIGHT - table.scroll_y
+        let offscreen = row_top + DASHBOARD_ROW_HEIGHT <= 0.0 || row_top >= vh
+        let can_hit = if !scrolled {
+            cache.is_cached(key, version)
+        } else if offscreen {
+            cache.is_cached(key, version)
+        } else {
+            cache.is_cached_unclipped(key, version)
+        }
+        if can_hit {
+            content = content.child(cached_hit(move key, version).w_full().h(.Px(DASHBOARD_ROW_HEIGHT)).flex_shrink_0())
+        } else {
+            content = content.child(cached(move key, version, dashboard_row(row, hovered, selected)))
+        }
+    }
+    div().id(ElementId.new("dashboard.scroll")).size_full().relative().overflow_hidden().bg(rgb(0xF8FAFC)).text_color(rgb(0x111827))
+        .child(move content)
+}
+
 priv struct DashboardBinding { priv table: Entity<DashboardTable> }
 impl Global for DashboardBinding { fn key() -> str { "bloodui.bench.dashboard" } }
 
@@ -149,7 +183,8 @@ pub fn DashboardBench.open(row_count: u64) -> DashboardBench fails { AppError, W
     let id = open_bench_window(mut cx, "BloodUI dashboard_table")?
     let table = DashboardTable.new(row_count, size(px(BENCH_VIEWPORT_WIDTH), px(BENCH_VIEWPORT_HEIGHT)))
     let entity = DashboardTable.mount(mut cx.app, mut cx.windows[id.value], move table)?
-    let view = cx.app.read(entity) { table => table.view() }?
+    let empty_cache = ViewCache.new()
+    let view = cx.app.read(entity) { table => table.view_cached(empty_cache, false) }?
     let _ = cx.render_window(id, move view)?
     DashboardBench { cx: move cx, id, table: entity }
 }
@@ -196,8 +231,9 @@ priv fn dashboard_step(mut cx: TestAppContext, id: WindowId, entity: Entity<Dash
         }
         .Refresh => {}
     }
+    if scenario == .Refresh { cx.windows[id.value].clear_view_cache() }
     if scenario != .Click { dashboard_apply(mut cx.app, entity, scenario, position, delta.y.value)? }
-    let view = cx.app.read(entity) { table => table.view() }?
+    let view = cx.app.read(entity) { table => table.view_cached(cx.windows[id.value].view_cache(), scenario == .Scroll) }?
     cx.bench_frame(id, move view)?
 }
 
