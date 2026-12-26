@@ -456,7 +456,7 @@ priv fn shape_truetype_line(mut system: TextSystem, text: str, font_size: Pixels
     let run_end: u64 = 0
     let index: u64 = 0
     let x: f32 = 0.0
-    let active = FontRun { len: 0 }
+    let active = if runs.is_empty() { FontRun { len: 0 } } else { FontRun { len: 0, font: runs[0].font.clone(), underline: runs[0].underline } }
     let active_font_idx = resolve_font_index(system, active.font)
     let active_font_id = system.fonts[active_font_idx].id
     let size_cache_idx = system.atlas.size_cache_index(active_font_id, font_size.value)
