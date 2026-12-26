@@ -116,6 +116,10 @@ pub fn Anchored.new<E: IntoElement>(anchor: Point<Pixels>, corner: AnchorCorner,
     Anchored { placement: AnchorPlacement { point: anchor, corner }, container: div().absolute().overflow_hidden().child(move child) }
 }
 
+pub fn Anchored.new_ui<E: IntoUi>(anchor: Point<Pixels>, corner: AnchorCorner, move child: E, mut ui: Ui) -> Anchored {
+    Anchored { placement: AnchorPlacement { point: anchor, corner }, container: div().absolute().overflow_hidden().push(move child, mut ui) }
+}
+
 pub fn Anchored.bounds(anchored: Anchored, extent: Size<Pixels>, viewport: Bounds<Pixels>) -> Bounds<Pixels> {
     anchor_bounds(anchored.placement, extent, viewport)
 }

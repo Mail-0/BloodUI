@@ -90,8 +90,8 @@ test "Taffy flex cross alignment supports start center end and automatic stretch
 // https://github.com/DioxusLabs/taffy/blob/v0.9.1/tests/generated/flex/flex_grow_flex_basis_percent_min_max.rs
 test "Taffy flex freezes a maximum and redistributes past a minimum" {
     let tree = LayoutTree.new()
-    let a = tree.add_leaf(LayoutStyle { flex_grow: 1.0, flex_basis: .Px(0.0), min_size: size<Length>(.Px(60.0), .Auto), box_size: size<Length>(.Auto, .Px(20.0)) })
-    let b = tree.add_leaf(LayoutStyle { flex_grow: 1.0, flex_basis: .Percent(0.5), max_size: size<Length>(.Px(20.0), .Auto), ..taffy_fixed(20.0, 20.0) })
+    let a = tree.add_leaf(LayoutStyle { flex_grow: 1.0, flex_basis: .Px(0.0), rare: [RareLayout { min_size: size<Length>(.Px(60.0), .Auto) }], box_size: size<Length>(.Auto, .Px(20.0)) })
+    let b = tree.add_leaf(LayoutStyle { flex_grow: 1.0, flex_basis: .Percent(0.5), rare: [RareLayout { max_size: size<Length>(.Px(20.0), .Auto) }], ..taffy_fixed(20.0, 20.0) })
     let root = tree.add_node(LayoutStyle { box_size: size<Length>(.Px(120.0), .Auto) }, [a, b])?
     taffy_layout(mut tree, root)?
     assert taffy_rect(tree, a, 0.0, 0.0, 100.0, 20.0)
@@ -102,14 +102,15 @@ test "Taffy nested percentage flex and absolute insets use their respective boxe
     let tree = LayoutTree.new()
     let half = tree.add_leaf(LayoutStyle { box_size: size<Length>(.Percent(0.5), .Percent(0.5)) })
     let nested = tree.add_node(LayoutStyle {
-        box_size: size<Length>(.Percent(0.5), .Percent(0.5)), margin: Edges.all<Length>(.Px(4.0)),
-        padding: Edges.all<Length>(.Px(2.0)), border: Edges.all<Length>(.Px(1.0)), flex_direction: .Column
+        box_size: size<Length>(.Percent(0.5), .Percent(0.5)),
+        rare: [RareLayout { margin: Edges.all<Length>(.Px(4.0)), border: Edges.all<Length>(.Px(1.0)) }],
+        padding: Edges.all<Length>(.Px(2.0)), flex_direction: .Column
     }, [half])?
     let overlay = tree.add_leaf(LayoutStyle {
-        position: .Absolute, inset: Edges<Length> { top: .Px(10.0), right: .Px(20.0), bottom: .Px(14.0), left: .Px(12.0) }
+        position: .Absolute, rare: [RareLayout { inset: Edges<Length> { top: .Px(10.0), right: .Px(20.0), bottom: .Px(14.0), left: .Px(12.0) } }]
     })
     let root = tree.add_node(LayoutStyle {
-        padding: Edges.all<Length>(.Px(8.0)), border: Edges.all<Length>(.Px(2.0)), ..taffy_fixed(220.0, 140.0)
+        padding: Edges.all<Length>(.Px(8.0)), rare: [RareLayout { border: Edges.all<Length>(.Px(2.0)) }], ..taffy_fixed(220.0, 140.0)
     }, [nested, overlay])?
     taffy_layout(mut tree, root)?
     assert taffy_rect(tree, nested, 14.0, 14.0, 100.0, 60.0)

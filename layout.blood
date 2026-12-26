@@ -47,6 +47,14 @@ pub struct GridStyle {
     pub row_tracks: Vec<GridTrack> = []
 }
 
+pub struct RareLayout {
+    pub min_size: Size<Length> = Size { width: .Auto, height: .Auto }
+    pub max_size: Size<Length> = Size { width: .Auto, height: .Auto }
+    pub margin: Edges<Length> = Edges { top: .Px(0.0), right: .Px(0.0), bottom: .Px(0.0), left: .Px(0.0) }
+    pub border: Edges<Length> = Edges { top: .Px(0.0), right: .Px(0.0), bottom: .Px(0.0), left: .Px(0.0) }
+    pub inset: Edges<Length> = Edges { top: .Auto, right: .Auto, bottom: .Auto, left: .Auto }
+}
+
 pub struct LayoutStyle {
     pub display: Display = .Flex
     pub flex_direction: FlexDirection = .Row
@@ -61,13 +69,9 @@ pub struct LayoutStyle {
     pub position: Position = .Relative
     pub overflow: Overflow = .Visible
     pub box_size: Size<Length> = Size { width: .Auto, height: .Auto }
-    pub min_size: Size<Length> = Size { width: .Auto, height: .Auto }
-    pub max_size: Size<Length> = Size { width: .Auto, height: .Auto }
     pub gap: Size<Length> = Size { width: .Px(0.0), height: .Px(0.0) }
-    pub margin: Edges<Length> = Edges { top: .Px(0.0), right: .Px(0.0), bottom: .Px(0.0), left: .Px(0.0) }
     pub padding: Edges<Length> = Edges { top: .Px(0.0), right: .Px(0.0), bottom: .Px(0.0), left: .Px(0.0) }
-    pub border: Edges<Length> = Edges { top: .Px(0.0), right: .Px(0.0), bottom: .Px(0.0), left: .Px(0.0) }
-    pub inset: Edges<Length> = Edges { top: .Auto, right: .Auto, bottom: .Auto, left: .Auto }
+    pub rare: Vec<RareLayout> = []
     pub grid: Vec<GridStyle> = []
 }
 
@@ -102,14 +106,6 @@ priv struct ContainerFlex {
 }
 
 priv const LAYOUT_NONE: u32 = 0xFFFFFFFF
-
-priv struct RareLayout {
-    priv min_size: Size<Length>
-    priv max_size: Size<Length>
-    priv margin: Edges<Length>
-    priv border: Edges<Length>
-    priv inset: Edges<Length>
-}
 
 priv struct LayoutNode {
     priv display: Display
@@ -178,14 +174,11 @@ priv fn make_layout_node(
     let LayoutStyle {
         display, flex_direction, flex_wrap, flex_grow, flex_shrink, flex_basis,
         align_items, align_self, align_content, justify_content, position, overflow,
-        box_size, min_size, max_size, gap, margin, padding, border, inset, grid
+        box_size, gap, padding, rare, grid
     } = move style
-    let has_rare = min_size.width != .Auto || min_size.height != .Auto ||
-        max_size.width != .Auto || max_size.height != .Auto ||
-        !is_default_edges_zero(margin) || !is_default_edges_zero(border) || !is_default_edges_auto(inset)
-    let rare_idx = if has_rare {
+    let rare_idx = if !rare.is_empty() {
         let idx = tree.rare_layouts.len().to_u32()
-        tree.rare_layouts.push(RareLayout { min_size, max_size, margin, border, inset })
+        tree.rare_layouts.push(rare.pop() ?? RareLayout {})
         idx
     } else { LAYOUT_NONE }
     let grid_idx = if !grid.is_empty() {
@@ -205,20 +198,17 @@ priv fn make_layout_node(
 }
 
 priv fn layout_node_style(tree: LayoutTree, id: LayoutId) -> LayoutStyle {
-    let node = tree.nodes[id.value]
-    let min_size = if node.rare_idx == LAYOUT_NONE { Size<Length> { width: .Auto, height: .Auto } } else { tree.rare_layouts[node.rare_idx.to_u64()].min_size }
-    let max_size = if node.rare_idx == LAYOUT_NONE { Size<Length> { width: .Auto, height: .Auto } } else { tree.rare_layouts[node.rare_idx.to_u64()].max_size }
-    let margin = if node.rare_idx == LAYOUT_NONE { Edges.all<Length>(.Px(0.0)) } else { tree.rare_layouts[node.rare_idx.to_u64()].margin }
-    let border = if node.rare_idx == LAYOUT_NONE { Edges.all<Length>(.Px(0.0)) } else { tree.rare_layouts[node.rare_idx.to_u64()].border }
-    let inset = if node.rare_idx == LAYOUT_NONE { Edges.all<Length>(.Auto) } else { tree.rare_layouts[node.rare_idx.to_u64()].inset }
-    let grid: Vec<GridStyle> = if node.grid_idx == LAYOUT_NONE { [] } else { [tree.grid_styles[node.grid_idx.to_u64()].clone()] }
+    let rare_idx = tree.nodes[id.value].rare_idx
+    let grid_idx = tree.nodes[id.value].grid_idx
+    let rare: Vec<RareLayout> = if rare_idx == LAYOUT_NONE { [] } else { [tree.rare_layouts[rare_idx.to_u64()].clone()] }
+    let grid: Vec<GridStyle> = if grid_idx == LAYOUT_NONE { [] } else { [tree.grid_styles[grid_idx.to_u64()].clone()] }
     LayoutStyle {
-        display: node.display, flex_direction: node.flex_direction, flex_wrap: node.flex_wrap,
-        flex_grow: node.flex_grow, flex_shrink: node.flex_shrink, flex_basis: node.flex_basis,
-        align_items: node.align_items, align_self: node.align_self, align_content: node.align_content,
-        justify_content: node.justify_content, position: node.position, overflow: node.overflow,
-        box_size: node.box_size, min_size, max_size, gap: node.gap, margin, padding: node.padding,
-        border, inset, grid
+        display: tree.nodes[id.value].display, flex_direction: tree.nodes[id.value].flex_direction, flex_wrap: tree.nodes[id.value].flex_wrap,
+        flex_grow: tree.nodes[id.value].flex_grow, flex_shrink: tree.nodes[id.value].flex_shrink, flex_basis: tree.nodes[id.value].flex_basis,
+        align_items: tree.nodes[id.value].align_items, align_self: tree.nodes[id.value].align_self, align_content: tree.nodes[id.value].align_content,
+        justify_content: tree.nodes[id.value].justify_content, position: tree.nodes[id.value].position, overflow: tree.nodes[id.value].overflow,
+        box_size: tree.nodes[id.value].box_size, gap: tree.nodes[id.value].gap, padding: tree.nodes[id.value].padding,
+        rare, grid
     }
 }
 
@@ -506,27 +496,29 @@ priv struct BoxMetrics {
 }
 
 priv fn metrics(tree: LayoutTree, id: LayoutId, parent: Size<Option<f32>>, forced: Size<Option<f32>>, rem: f32) -> BoxMetrics {
-    let node = tree.nodes[id.value]
-    let pad = resolved_edges(node.padding, parent.width, rem)
-    if node.rare_idx == LAYOUT_NONE {
+    let pad = resolved_edges(tree.nodes[id.value].padding, parent.width, rem)
+    let rare_idx = tree.nodes[id.value].rare_idx
+    let bw = tree.nodes[id.value].box_size.width
+    let bh = tree.nodes[id.value].box_size.height
+    if rare_idx == LAYOUT_NONE {
         let extent = edge_size(pad)
         let min = extent
         let max = size(std.f32.MAX, std.f32.MAX)
         let known = size(
-            clamp_axis(if forced.width.is_some() { forced.width } else { resolve_length(node.box_size.width, parent.width, rem) }, min.width, max.width),
-            clamp_axis(if forced.height.is_some() { forced.height } else { resolve_length(node.box_size.height, parent.height, rem) }, min.height, max.height)
+            clamp_axis(if forced.width.is_some() { forced.width } else { resolve_length(bw, parent.width, rem) }, min.width, max.width),
+            clamp_axis(if forced.height.is_some() { forced.height } else { resolve_length(bh, parent.height, rem) }, min.height, max.height)
         )
         return BoxMetrics { edge: pad, extent, known, inner: size(inner_axis(known.width, extent.width), inner_axis(known.height, extent.height)), min, max }
     }
-    let rare = tree.rare_layouts[node.rare_idx.to_u64()]
+    let rare = tree.rare_layouts[rare_idx.to_u64()]
     let edge = add_edges(pad, resolved_edges(rare.border, parent.width, rem))
     let extent = edge_size(edge)
     let min_size = min_limit_rare(rare, parent, rem)
     let min = size(std.num.max(min_size.width, extent.width), std.num.max(min_size.height, extent.height))
     let max = max_limit_rare(rare, parent, rem)
     let known = size(
-        clamp_axis(if forced.width.is_some() { forced.width } else { resolve_length(node.box_size.width, parent.width, rem) }, min.width, max.width),
-        clamp_axis(if forced.height.is_some() { forced.height } else { resolve_length(node.box_size.height, parent.height, rem) }, min.height, max.height)
+        clamp_axis(if forced.width.is_some() { forced.width } else { resolve_length(bw, parent.width, rem) }, min.width, max.width),
+        clamp_axis(if forced.height.is_some() { forced.height } else { resolve_length(bh, parent.height, rem) }, min.height, max.height)
     )
     BoxMetrics { edge, extent, known, inner: size(inner_axis(known.width, extent.width), inner_axis(known.height, extent.height)), min, max }
 }
@@ -652,17 +644,19 @@ priv fn arrange_with_size(
     for pi in place_base..place_end {
         let placement = scratch.placements[pi]
         let child = placement.id
-        let cnode = tree.nodes[child.value]
+        let c_rare = tree.nodes[child.value].rare_idx
         let basis = placement.basis
         let x: f32 = 0.0
         let y: f32 = 0.0
-        if cnode.rare_idx != LAYOUT_NONE {
-            let inset = tree.rare_layouts[cnode.rare_idx.to_u64()].inset
+        if c_rare != LAYOUT_NONE {
+            let inset = tree.rare_layouts[c_rare.to_u64()].inset
             x = relative_offset(inset.left, inset.right, basis.width, tree.rem_size)
             y = relative_offset(inset.top, inset.bottom, basis.height, tree.rem_size)
         }
-        let known_dim: Option<Size<f32>> = if cnode.rare_idx == LAYOUT_NONE && cnode.display != .None && is_default_edges_zero(cnode.padding) {
-            .Some(placement.extent)
+        let known_dim: Option<Size<f32>> = if c_rare == LAYOUT_NONE && tree.nodes[child.value].display != .None {
+            let cpad = resolved_edges(tree.nodes[child.value].padding, basis.width, tree.rem_size)
+            let cext = edge_size(cpad)
+            .Some(size(std.num.max(placement.extent.width, cext.width), std.num.max(placement.extent.height, cext.height)))
         } else { .None }
         arrange_with_size(mut tree, mut scratch, child, point(content_origin.x + placement.origin.x + x, content_origin.y + placement.origin.y + y),
             basis, size<Option<f32>>(.Some(placement.extent.width), .Some(placement.extent.height)), available_inside(basis, inside), known_dim)
@@ -809,15 +803,15 @@ priv fn flex_item(
 ) -> FlexItem {
     let box = metrics(tree, id, inner, no_forced_size(), tree.rem_size)
     let measured = measure_with_box(mut tree, mut scratch, id, inner, no_forced_size(), available, box)
-    let node = tree.nodes[id.value]
-    let rare_idx = node.rare_idx
+    let rare_idx = tree.nodes[id.value].rare_idx
     let margin = if rare_idx == LAYOUT_NONE { Edges.all(0.0) } else { resolved_edges(tree.rare_layouts[rare_idx.to_u64()].margin, inner.width, tree.rem_size) }
-    let basis = resolve_length(node.flex_basis, axis_optional(inner, row), tree.rem_size) ?? dimension(measured, row)
+    let basis = resolve_length(tree.nodes[id.value].flex_basis, axis_optional(inner, row), tree.rem_size) ?? dimension(measured, row)
     let min = dimension(box.min, row)
     let max = dimension(box.max, row)
     let min_is_auto = if rare_idx == LAYOUT_NONE { true } else { axis_length(tree.rare_layouts[rare_idx.to_u64()].min_size, row) == .Auto }
-    if node.children_len == 0 && min_is_auto && (node.overflow == .Visible || node.overflow == .Clip) {
-        let intrinsic = dimension(node.min_content, row) + dimension(box.extent, row)
+    let overflow = tree.nodes[id.value].overflow
+    if tree.nodes[id.value].children_len == 0 && min_is_auto && (overflow == .Visible || overflow == .Clip) {
+        let intrinsic = dimension(tree.nodes[id.value].min_content, row) + dimension(box.extent, row)
         let bound = axis_optional(box.known, row) ?? max
         min = limit(intrinsic, min, std.num.min(bound, max))
     }
@@ -827,9 +821,9 @@ priv fn flex_item(
     let auto_cross_end = if rare_idx == LAYOUT_NONE { false } else { edge_length(tree.rare_layouts[rare_idx.to_u64()].margin, !row, !cross_reverse) == .Auto }
     FlexItem {
         id, basis: nonnegative(basis), measured_main: dimension(measured, row), main: limit(basis, min, max), cross: dimension(measured, !row),
-        min, max, grow: nonnegative(node.flex_grow), shrink: nonnegative(node.flex_shrink), margin,
+        min, max, grow: nonnegative(tree.nodes[id.value].flex_grow), shrink: nonnegative(tree.nodes[id.value].flex_shrink), margin,
         auto_main_start, auto_main_end, auto_cross_start, auto_cross_end,
-        align: flex_align(parent_align_items, node.align_self),
+        align: flex_align(parent_align_items, tree.nodes[id.value].align_self),
         auto_cross: axis_optional(box.known, !row).is_none(),
         frozen: false,
     }
@@ -1047,8 +1041,13 @@ priv fn flex_plan(
             let free_cross = line_cross - cross_before - cross_after
             let stretch = (block || item.align == .Stretch) && item.auto_cross && !item.auto_cross_start && !item.auto_cross_end
             let cross_size = if stretch {
-                let child_box = metrics(tree, item.id, inner, no_forced_size(), tree.rem_size)
-                limit(free_cross, dimension(child_box.min, !row), dimension(child_box.max, !row))
+                if tree.nodes[item.id.value].rare_idx == LAYOUT_NONE {
+                    let cpad = resolved_edges(tree.nodes[item.id.value].padding, inner.width, tree.rem_size)
+                    std.num.max(free_cross, dimension(edge_size(cpad), !row))
+                } else {
+                    let child_box = metrics(tree, item.id, inner, no_forced_size(), tree.rem_size)
+                    limit(free_cross, dimension(child_box.min, !row), dimension(child_box.max, !row))
+                }
             } else { item.cross }
             let cross_slack = free_cross - cross_size
             let align = if item.auto_cross_start {

@@ -36,6 +36,11 @@ pub fn TestAppContext.render_window<E: IntoElement>(mut cx: TestAppContext, id: 
     cx.windows[id.value].render(move element)?
 }
 
+pub fn TestAppContext.render_window_ui<E: IntoUi>(mut cx: TestAppContext, id: WindowId, build: fn(mut Ui) -> E) -> PaintFrame fails { WindowError, LayoutError, ElementError } {
+    if id.value >= cx.windows.len() { fail .MissingWindow }
+    cx.windows[id.value].render_ui(build)?
+}
+
 pub fn TestAppContext.simulate_click(mut cx: TestAppContext, id: WindowId, point: Point<Pixels>) -> (MouseDispatch, MouseDispatch) fails { WindowError } {
     if id.value >= cx.windows.len() { fail .MissingWindow }
     let down = cx.windows[id.value].dispatch_mouse(.Down(MouseDownEvent { position: point, button: .Left }), mut cx.app)

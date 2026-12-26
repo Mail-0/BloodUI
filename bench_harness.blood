@@ -96,3 +96,12 @@ pub fn TestAppContext.bench_frame<E: IntoElement>(mut cx: TestAppContext, id: Wi
     let compiled = std.perf.now_ns()
     BenchFrame { paint, native, sample: FrameSample { render_ns: rendered - start, compile_ns: compiled - rendered } }
 }
+
+pub fn Window.bench_frame_ui<E: IntoUi>(mut window: Window, build: fn(mut Ui) -> E) -> BenchFrame fails { LayoutError, ElementError } {
+    let start = std.perf.now_ns()
+    let paint = window.render_ui(build)?
+    let rendered = std.perf.now_ns()
+    let native = compile_frame(paint.batches, 1.0)
+    let compiled = std.perf.now_ns()
+    BenchFrame { paint, native, sample: FrameSample { render_ns: rendered - start, compile_ns: compiled - rendered } }
+}
