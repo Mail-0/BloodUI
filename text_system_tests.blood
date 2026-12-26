@@ -105,6 +105,19 @@ test "double-buffered line cache hits across frames and misses on font size chan
     assert system.line_cache_misses == 2
 }
 
+test "line cache distinguishes partial run lengths and requested font styles" {
+    let system = TextSystem.new()
+    let _ = system.load_embedded_font()?
+    let partial = system.shape_line("hello", px(15.0), [FontRun { len: 2, underline: true }])
+    let full = system.shape_line("hello", px(15.0), [FontRun { len: 5, underline: true }])
+    assert partial.runs.len() == 2 && partial.runs[0].underline && !partial.runs[1].underline
+    assert full.runs.len() == 1 && full.runs[0].underline
+    let normal = system.shape_line("hello", px(15.0), [FontRun { len: 5, font: Font { weight: .Normal } }])
+    let bold = system.shape_line("hello", px(15.0), [FontRun { len: 5, font: Font { weight: .Bold } }])
+    assert normal.runs[0].font.weight == .Normal
+    assert bold.runs[0].font.weight == .Bold
+}
+
 test "system truetype font loading shapes proportional advances" {
     provide { std.sys.Host } {
         let system = TextSystem.new()

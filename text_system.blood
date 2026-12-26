@@ -111,7 +111,7 @@ priv struct LoadedFont {
 
 @derive(Eq, Hash)
 priv struct LineCacheKey {
-    priv font_id: u64
+    priv font: Font
     priv font_size_q: u32
     priv underline: bool
     priv text: str
@@ -306,14 +306,12 @@ priv fn shape_fallback_line(system: TextSystem, text: str, font_size: Pixels, ru
 }
 
 priv fn shape_truetype_line(mut system: TextSystem, text: str, font_size: Pixels, runs: Vec<FontRun>) -> ShapedLine {
-    let single_run = runs.len() <= 1
+    let single_run = runs.is_empty() || (runs.len() == 1 && runs[0].len >= text.len())
     let cache_key: Option<LineCacheKey> = if single_run {
         let active_font = if runs.is_empty() { Font {} } else { runs[0].font.clone() }
         let active_underline = if runs.is_empty() { false } else { runs[0].underline }
-        let font_idx = resolve_font_index(system, active_font)
-        let font_id = system.fonts[font_idx].id
         let key = LineCacheKey {
-            font_id,
+            font: active_font,
             font_size_q: quantize_font_size(font_size.value),
             underline: active_underline,
             text: text.clone()
