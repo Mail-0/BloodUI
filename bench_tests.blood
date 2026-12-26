@@ -85,3 +85,10 @@ test "realistic workspace bench drives all nine GPUI frame scenarios" {
     assert scroll == 123 && selected == 1 && hovered is .Some(7) && width == 1536.0 && font == 20.0
     assert bench.stats.len() == 9
 }
+
+test "realistic workspace typing keeps the caret on short lines" {
+    let ws = RealisticWorkspace.new(size(px(WORKSPACE_VIEWPORT_WIDTH), px(WORKSPACE_VIEWPORT_HEIGHT)))
+    ws.cursor_line = 143
+    ws.type_char(1)
+    assert ws.cursor_col == 2 && ws.lines[143] == "}b"
+}

@@ -131,6 +131,7 @@ pub fn RealisticWorkspace.type_char(mut ws: RealisticWorkspace, step: u64) {
         ws.cursor_col = 16
     }
     let line = ws.cursor_line
+    ws.cursor_col = std.num.min(ws.cursor_col, ws.lines[line].len())
     let character: Vec<u8> = [97u8 + (step % 26).to_u8()]
     ws.lines[line] = workspace_insert(ws.lines[line], ws.cursor_col, std.text.from_utf8_lossy(character.view_of()))
     ws.cursor_col += 1
