@@ -135,14 +135,15 @@ pub struct DashboardBench {
 pub const BENCH_VIEWPORT_WIDTH: f32 = 1280.0
 pub const BENCH_VIEWPORT_HEIGHT: f32 = 800.0
 
-pub fn open_bench_window(mut cx: TestAppContext, move title: str) -> WindowId fails { WindowError } {
+pub fn open_bench_window(mut cx: TestAppContext, move title: str) -> WindowId fails { WindowError, FontError } {
     let bounds = Bounds.new(point(px(0.0), px(0.0)), size(px(BENCH_VIEWPORT_WIDTH), px(BENCH_VIEWPORT_HEIGHT)))
     let id = cx.open_window(WindowOptions { bounds: .Windowed { bounds }, title: move title })?
-    cx.update_window(id) { window => window.scene.native_text = true }?
+    cx.windows[id.value].scene.native_text = true
+    let _ = cx.windows[id.value].load_embedded_font()?
     id
 }
 
-pub fn DashboardBench.open(row_count: u64) -> DashboardBench fails { AppError, WindowError, LayoutError, ElementError } {
+pub fn DashboardBench.open(row_count: u64) -> DashboardBench fails { AppError, WindowError, FontError, LayoutError, ElementError } {
     let cx = TestAppContext.new()
     errdefer cx.close()
     let id = open_bench_window(mut cx, "BloodUI dashboard_table")?

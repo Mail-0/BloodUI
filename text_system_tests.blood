@@ -54,3 +54,66 @@ test "text metrics can be configured and overridden by a shaping hook" {
     system.set_shaper(.None)
     assert system.shape_line("x", px(20.0), runs).width == px(20.0)
 }
+
+test "embedded truetype font shapes glyphs and rasterizes coverage into glyph atlas" {
+    let system = TextSystem.new()
+    let font_id = system.load_embedded_font()?
+    assert font_id == 1 && system.font_count() == 1
+    let runs: Vec<FontRun> = [FontRun { len: 5, font: Font { family: "monospace" } }]
+    let line = system.shape_line("Hello", px(16.0), runs)
+    assert line.runs.len() == 1
+    assert line.runs[0].glyphs.len() == 5
+    assert line.width.value > 30.0 && line.width.value < 60.0
+    assert line.ascent.value > 10.0 && line.descent.value > 2.0
+    assert system.atlas().rasterized_count >= 4
+    assert system.atlas().page_count() >= 1
+    let page = system.atlas().page(0)
+    assert page is .Some(_)
+    let non_zero: u64 = 0
+    if page is .Some(p) {
+        for alpha in p.pixels {
+            if alpha > 0 { non_zero += 1 }
+        }
+        assert p.to_rgba().len() == p.pixels.len() * 4
+    }
+    assert non_zero > 50
+}
+
+test "glyph atlas caches by font size and rasterizes new tiles on font zoom" {
+    let system = TextSystem.new()
+    let _ = system.load_embedded_font()?
+    let runs: Vec<FontRun> = [FontRun { len: 4, font: Font { family: "monospace" } }]
+    let _ = system.shape_line("ABAB", px(14.0), runs)
+    let after_first = system.atlas().rasterized_count
+    assert after_first == 2
+    assert system.atlas().cache_hits >= 2
+    let _ = system.shape_line("ABAB", px(22.0), runs)
+    assert system.atlas().rasterized_count == 4
+}
+
+test "double-buffered line cache hits across frames and misses on font size change" {
+    let system = TextSystem.new()
+    let _ = system.load_embedded_font()?
+    let runs: Vec<FontRun> = [FontRun { len: 10, font: Font { family: "monospace" } }]
+    let _ = system.shape_line("fn main(){", px(15.0), runs)
+    assert system.line_cache_misses == 1 && system.line_cache_hits == 0
+    system.finish_frame()
+    let _ = system.shape_line("fn main(){", px(15.0), runs)
+    assert system.line_cache_hits == 1 && system.line_cache_misses == 1
+    system.finish_frame()
+    let _ = system.shape_line("fn main(){", px(18.0), runs)
+    assert system.line_cache_misses == 2
+}
+
+test "system truetype font loading shapes proportional advances" {
+    provide { std.sys.Host } {
+        let system = TextSystem.new()
+        let loaded = system.load_system_fonts()
+        assert loaded > 0
+        let wide_runs: Vec<FontRun> = [FontRun { len: 1, font: Font { family: "sans-serif" } }]
+        let thin_runs: Vec<FontRun> = [FontRun { len: 1, font: Font { family: "sans-serif" } }]
+        let wide = system.shape_line("W", px(16.0), wide_runs)
+        let thin = system.shape_line("i", px(16.0), thin_runs)
+        assert wide.width.value > thin.width.value
+    }
+}
