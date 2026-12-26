@@ -710,10 +710,14 @@ priv fn request_into_arena(
             let Style { layout, background, text_color, border_color, corner_radius, shadows, opacity, cursor } = move style
             let display = layout.display
             let overflow = layout.overflow
-            if !content.is_empty() && !content.contains("\n") && system.hook.is_none() && !system.fonts.is_empty() {
-                let hit = shape_single_run_cached(mut system, move content, font, font_size, underline)
-                let layout_id = tree.add_measured_leaf(move layout, size(hit.min_width, hit.height), size(hit.max_width, hit.height))
-                push_arena_node(mut arena, display, overflow, cursor, background, text_color, border_color, corner_radius, opacity, hit.line_id, ARENA_NONE, move element_id, move shadows, .None, .None, [])
+            if !content.is_empty() && !content.contains("\n") && system.hook.is_none() && !system.fonts.is_empty() && system.line_cache.len() < LINE_CACHE_MAX_ENTRIES {
+                if shape_single_run_cached(mut system, move content, font, font_size, underline) is .Some(hit) {
+                    let layout_id = tree.add_measured_leaf(move layout, size(hit.min_width, hit.height), size(hit.max_width, hit.height))
+                    push_arena_node(mut arena, display, overflow, cursor, background, text_color, border_color, corner_radius, opacity, hit.line_id, ARENA_NONE, move element_id, move shadows, .None, .None, [])
+                    return layout_id
+                }
+                let layout_id = tree.add_leaf(move layout)
+                push_arena_node(mut arena, display, overflow, cursor, background, text_color, border_color, corner_radius, opacity, ARENA_NONE, ARENA_NONE, move element_id, move shadows, .None, .None, [])
                 return layout_id
             }
             let (shaped, min, max) = shape_element_text(move content, font, font_size, underline, mut system)

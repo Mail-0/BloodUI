@@ -341,7 +341,7 @@ priv fn shape_fallback_line(system: TextSystem, text: str, font_size: Pixels, ru
     }
 }
 
-priv fn shape_single_run_cached(mut system: TextSystem, move text: str, font: Font, font_size: Pixels, underline: bool) -> CachedLineHit {
+priv fn shape_single_run_cached(mut system: TextSystem, move text: str, font: Font, font_size: Pixels, underline: bool) -> Option<CachedLineHit> {
     let requested_font_id = intern_requested_font(mut system, font)
     let key = LineCacheKey {
         requested_font_id,
@@ -356,10 +356,13 @@ priv fn shape_single_run_cached(mut system: TextSystem, move text: str, font: Fo
             system.line_cache_hits += 1
             system.line_store[idx.to_u64()].last_used_frame = system.frame_id
             let entry = system.line_store[idx.to_u64()]
-            return CachedLineHit { line_id: idx, min_width: entry.min_width, max_width: entry.max_width, height: entry.height }
+            return .Some(CachedLineHit { line_id: idx, min_width: entry.min_width, max_width: entry.max_width, height: entry.height })
         }
         .Some(idx)
     } else { .None }
+    if existing_slot.is_none() && system.line_cache.len() >= LINE_CACHE_MAX_ENTRIES {
+        return .None
+    }
     system.line_cache_misses += 1
 
     let active_font_idx = resolve_font_index(system, font)
@@ -423,17 +426,17 @@ priv fn shape_single_run_cached(mut system: TextSystem, move text: str, font: Fo
     }
     if existing_slot is .Some(slot) {
         system.line_store[slot.to_u64()] = CachedLine { line, min_width: longest_word, max_width: x, height, last_used_frame: system.frame_id }
-        return CachedLineHit { line_id: slot, min_width: longest_word, max_width: x, height }
+        return .Some(CachedLineHit { line_id: slot, min_width: longest_word, max_width: x, height })
     }
     let new_idx = system.line_store.len().to_u32()
     system.line_store.push(CachedLine { line, min_width: longest_word, max_width: x, height, last_used_frame: system.frame_id })
     system.line_cache.insert(move key, new_idx)
-    CachedLineHit { line_id: new_idx, min_width: longest_word, max_width: x, height }
+    .Some(CachedLineHit { line_id: new_idx, min_width: longest_word, max_width: x, height })
 }
 
 priv fn shape_single_line_cached(mut system: TextSystem, move text: str, font: Font, font_size: Pixels, underline: bool) -> Option<CachedLineHit> {
     if system.hook.is_some() || system.fonts.is_empty() { return .None }
-    .Some(shape_single_run_cached(mut system, move text, font, font_size, underline))
+    shape_single_run_cached(mut system, move text, font, font_size, underline)
 }
 
 priv fn shape_truetype_line(mut system: TextSystem, text: str, font_size: Pixels, runs: Vec<FontRun>) -> ShapedLine {
@@ -441,8 +444,9 @@ priv fn shape_truetype_line(mut system: TextSystem, text: str, font_size: Pixels
     if single_run {
         let single_font = if runs.is_empty() { Font {} } else { runs[0].font.clone() }
         let single_underline = if runs.is_empty() { false } else { runs[0].underline }
-        let hit = shape_single_run_cached(mut system, text.clone(), single_font, font_size, single_underline)
-        return system.line_store[hit.line_id.to_u64()].line.clone()
+        if shape_single_run_cached(mut system, text.clone(), single_font, font_size, single_underline) is .Some(hit) {
+            return system.line_store[hit.line_id.to_u64()].line.clone()
+        }
     }
     system.line_cache_misses += 1
 
