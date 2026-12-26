@@ -109,7 +109,7 @@ test "grid auto places a two by two and stretches auto rows" {
     let b = tree.add_leaf(LayoutStyle {})
     let c = tree.add_leaf(LayoutStyle {})
     let d = tree.add_leaf(LayoutStyle {})
-    let root = tree.add_node(LayoutStyle { display: .Grid, grid_cols: 2, grid_rows: 2, gap: size<Length>(.Px(10.0), .Px(6.0)) },
+    let root = tree.add_node(LayoutStyle { display: .Grid, grid: [GridStyle { cols: 2, rows: 2 }], gap: size<Length>(.Px(10.0), .Px(6.0)) },
         [a, b, c, d])?
     let _ = tree.compute_layout(root, available(110.0, 66.0))?
     assert rect(tree, a) == at(0.0, 0.0, 50.0, 30.0)
@@ -120,15 +120,17 @@ test "grid auto places a two by two and stretches auto rows" {
 
 test "grid mixes fixed fractional and auto tracks with gaps and column and row spans" {
     let tree = LayoutTree.new()
-    let a = tree.add_leaf(LayoutStyle { col_span: 2, row_span: 2 })
+    let a = tree.add_leaf(LayoutStyle { grid: [GridStyle { col_span: 2, row_span: 2 }] })
     let b = tree.add_leaf(LayoutStyle {})
     let c = tree.add_leaf(LayoutStyle {})
-    let d = tree.add_leaf(LayoutStyle { col_span: 3 })
+    let d = tree.add_leaf(LayoutStyle { grid: [GridStyle { col_span: 3 }] })
     let root = tree.add_node(LayoutStyle {
         display: .Grid
-        grid_cols: 3
-        grid_column_tracks: [.Fixed(.Px(20.0)), .Fraction(1.0), .Fraction(2.0)]
-        grid_row_tracks: [.Fixed(.Px(10.0)), .Fixed(.Px(20.0)), .Auto]
+        grid: [GridStyle {
+            cols: 3
+            column_tracks: [.Fixed(.Px(20.0)), .Fraction(1.0), .Fraction(2.0)]
+            row_tracks: [.Fixed(.Px(10.0)), .Fixed(.Px(20.0)), .Auto]
+        }]
         gap: size<Length>(.Px(5.0), .Px(5.0))
     }, [a, b, c, d])?
     let _ = tree.compute_layout(root, available(120.0, 70.0))?

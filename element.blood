@@ -779,7 +779,7 @@ priv fn request_into_arena(
             if !child.is_empty() {
                 let inner = child.pop() ?? .Div(div())
                 let layout_id = request_into_arena(move inner, mut tree, mut arena, mut scratch, mut system, cache)?
-                let recorded_layout = if has_outer_style { move style.layout } else { tree.nodes[layout_id.value].style.clone() }
+                let recorded_layout = if has_outer_style { move style.layout } else { layout_node_style(tree, layout_id) }
                 set_arena_cache_info(mut arena, layout_id.value, .Miss { key, version, layout_style: move recorded_layout })
                 return layout_id
             }
@@ -840,7 +840,7 @@ priv fn render_arena_node(
                     let sub_scratch: Vec<LayoutId> = []
                     let empty_cache = ViewCache.new()
                     let sub_root = request_into_arena(move inner, mut sub_tree, mut sub_arena, mut sub_scratch, mut system, empty_cache)?
-                    let recorded_layout = sub_tree.nodes[sub_root.value].style.clone()
+                    let recorded_layout = layout_node_style(sub_tree, sub_root)
                     let _ = sub_tree.compute_layout(sub_root, size<AvailableSpace>(.Definite(extent.width.value), .Definite(extent.height.value)))?
                     set_arena_cache_info(mut sub_arena, sub_root.value, .Miss { key, version, layout_style: move recorded_layout })
                     let sub_placement = PaintPlacement { clip, viewport: placement.viewport, translation: bounds.origin() }
@@ -942,12 +942,12 @@ priv fn render_arena_node(
         }
     }
     if child_clip is .Some(next_clip) {
-        let child_start = tree.nodes[id.value].children_start.to_u64()
-        let child_count = tree.nodes[id.value].children_len.to_u64()
         let child_placement = PaintPlacement { clip: next_clip, viewport: placement.viewport, translation }
-        for ci in 0..child_count {
-            let child_id = tree.child_pool[child_start + ci]
+        let child_cursor = tree.nodes[id.value].first_child
+        while child_cursor != LAYOUT_NONE {
+            let child_id = LayoutId { value: child_cursor.to_u64() }
             render_arena_node(child_id, tree, mut arena, child_placement, text_color, opacity, mut hitboxes, mut commands, mut scene, atlas, mut cache, mut system)?
+            child_cursor = tree.nodes[child_cursor.to_u64()].next_sibling
         }
     }
     if paint_clip.is_some() {

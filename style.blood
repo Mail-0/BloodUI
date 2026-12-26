@@ -111,7 +111,13 @@ pub fn Style.refine(mut style: Style, move refinement: StyleRefinement) {
         .Left(inset) => { style.layout.inset.left = inset }
         .Right(inset) => { style.layout.inset.right = inset }
         .Bottom(inset) => { style.layout.inset.bottom = inset }
-        .GridColumns(count) => { style.layout.grid_cols = count }
+        .GridColumns(count) => {
+            if style.layout.grid.is_empty() {
+                style.layout.grid.push(GridStyle { cols: count })
+            } else {
+                style.layout.grid[0].cols = count
+            }
+        }
         .Cursor(cursor) => { style.cursor = cursor }
     }
 }

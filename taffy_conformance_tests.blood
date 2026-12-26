@@ -123,7 +123,7 @@ test "Taffy grid keeps fixed track gaps on both axes" {
     let children: Vec<LayoutId> = []
     for _ in 0..9 { children.push(tree.add_leaf(LayoutStyle {})) }
     let tracks = Vec.filled(3, GridTrack.Fixed(.Px(40.0)))
-    let root = tree.add_node(LayoutStyle { display: .Grid, grid_column_tracks: tracks.clone(), grid_row_tracks: move tracks,
+    let root = tree.add_node(LayoutStyle { display: .Grid, grid: [GridStyle { column_tracks: tracks.clone(), row_tracks: move tracks }],
         gap: size<Length>(.Px(40.0), .Px(40.0)), ..taffy_fixed(200.0, 200.0) }, children.clone())?
     taffy_layout(mut tree, root)?
     for i in 0..children.len() { assert taffy_rect(tree, children[i], (i % 3).to_f32() * 80.0, (i / 3).to_f32() * 80.0, 40.0, 40.0) }
@@ -132,11 +132,11 @@ test "Taffy grid keeps fixed track gaps on both axes" {
 // https://github.com/DioxusLabs/taffy/blob/v0.9.1/tests/generated/grid/grid_fr_span_2_proportion.rs
 test "Taffy grid distributes an intrinsic spanning contribution by fraction" {
     let tree = LayoutTree.new()
-    let span = tree.add_leaf(LayoutStyle { col_span: 2, box_size: size<Length>(.Px(60.0), .Auto) })
+    let span = tree.add_leaf(LayoutStyle { grid: [GridStyle { col_span: 2 }], box_size: size<Length>(.Px(60.0), .Auto) })
     let a = tree.add_leaf(LayoutStyle {})
     let b = tree.add_leaf(LayoutStyle {})
-    let root = tree.add_node(LayoutStyle { display: .Grid, grid_column_tracks: [.Fraction(1.0), .Fraction(2.0)],
-        grid_row_tracks: [.Fixed(.Px(40.0)), .Fixed(.Px(40.0))] }, [span, a, b])?
+    let root = tree.add_node(LayoutStyle { display: .Grid, grid: [GridStyle { column_tracks: [.Fraction(1.0), .Fraction(2.0)],
+        row_tracks: [.Fixed(.Px(40.0)), .Fixed(.Px(40.0))] }] }, [span, a, b])?
     taffy_layout(mut tree, root)?
     assert taffy_rect(tree, root, 0.0, 0.0, 60.0, 80.0)
     assert taffy_rect(tree, span, 0.0, 0.0, 60.0, 40.0)
@@ -147,13 +147,13 @@ test "Taffy grid distributes an intrinsic spanning contribution by fraction" {
 test "Taffy grid reserves explicit cells before auto placement and lays out nested flex across a span" {
     let tree = LayoutTree.new()
     let automatic = tree.add_leaf(taffy_fixed(25.0, 20.0))
-    let pinned = tree.add_leaf(LayoutStyle { grid_column_start: .Some(1), grid_row_start: .Some(1), ..taffy_fixed(40.0, 20.0) })
-    let third = tree.add_leaf(LayoutStyle { grid_column_start: .Some(3), ..taffy_fixed(10.0, 20.0) })
+    let pinned = tree.add_leaf(LayoutStyle { grid: [GridStyle { column_start: .Some(1), row_start: .Some(1) }], ..taffy_fixed(40.0, 20.0) })
+    let third = tree.add_leaf(LayoutStyle { grid: [GridStyle { column_start: .Some(3) }], ..taffy_fixed(10.0, 20.0) })
     let a = tree.add_leaf(LayoutStyle { flex_grow: 1.0 })
     let b = tree.add_leaf(LayoutStyle { flex_grow: 2.0 })
-    let span = tree.add_node(LayoutStyle { grid_column_start: .Some(2), grid_row_start: .Some(2), col_span: 2 }, [a, b])?
-    let root = tree.add_node(LayoutStyle { display: .Grid, grid_column_tracks: [.Fixed(.Px(40.0)), .Fraction(1.0), .Fraction(2.0)],
-        grid_row_tracks: [.Auto, .Fixed(.Px(30.0))], gap: size<Length>(.Px(5.0), .Px(7.0)), ..taffy_fixed(200.0, 57.0) },
+    let span = tree.add_node(LayoutStyle { grid: [GridStyle { column_start: .Some(2), row_start: .Some(2), col_span: 2 }] }, [a, b])?
+    let root = tree.add_node(LayoutStyle { display: .Grid, grid: [GridStyle { column_tracks: [.Fixed(.Px(40.0)), .Fraction(1.0), .Fraction(2.0)],
+        row_tracks: [.Auto, .Fixed(.Px(30.0))] }], gap: size<Length>(.Px(5.0), .Px(7.0)), ..taffy_fixed(200.0, 57.0) },
         [automatic, pinned, third, span])?
     taffy_layout(mut tree, root)?
     assert taffy_rect(tree, automatic, 45.0, 0.0, 25.0, 20.0)
