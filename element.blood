@@ -306,9 +306,18 @@ priv fn paint_text(shaped: ElementText, origin: Point<Pixels>, color: Rgba, opac
                 if start.is_none() { start = .Some(x) }
                 end = x + glyph.advance.value
                 if scene.native_text || (glyph.index < line.text.len() && text_break(line.text.byte(glyph.index))) { continue }
+                let sprite_bounds = if glyph.bitmap_size is .Some(bsize) {
+                    if bsize.width.value <= 0.0 || bsize.height.value <= 0.0 { continue }
+                    Bounds.new(
+                        point(px(x + glyph.bitmap_offset.x.value), px(y + line.ascent.value + glyph.bitmap_offset.y.value)),
+                        bsize
+                    )
+                } else {
+                    Bounds.new(point(px(x), px(y + glyph.position.y.value)), size(glyph.advance, px(height)))
+                }
                 let order = scene.next_draw_order()
                 scene.insert_monochrome_sprite(MonochromeSprite {
-                    order, bounds: Bounds.new(point(px(x), px(y + glyph.position.y.value)), size(glyph.advance, px(height))),
+                    order, bounds: sprite_bounds,
                     tile: glyph.tile, color, opacity
                 })
             }
