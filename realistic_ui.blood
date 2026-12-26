@@ -107,6 +107,15 @@ pub fn RealisticWorkspace.scroll_lines(mut ws: RealisticWorkspace, delta: u64) {
     ws.scroll_line = if ws.scroll_line + delta > last { 0 } else { ws.scroll_line + delta }
 }
 
+priv fn workspace_insert(text: str, at: u64, inserted: str) -> str {
+    let split = std.num.min(at, text.len())
+    let bytes: Vec<u8> = Vec.with_capacity<u8>(text.len() + inserted.len())
+    for i in 0..split { bytes.push(text.byte(i)) }
+    for i in 0..inserted.len() { bytes.push(inserted.byte(i)) }
+    for i in split..text.len() { bytes.push(text.byte(i)) }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
 pub fn RealisticWorkspace.type_char(mut ws: RealisticWorkspace) {
     let line = ws.cursor_line
     if ws.typed % 16 == 15 {
@@ -114,7 +123,7 @@ pub fn RealisticWorkspace.type_char(mut ws: RealisticWorkspace) {
         ws.cursor_col = 4
         ws.completion = false
     } else {
-        ws.lines[line].push("x")
+        ws.lines[line] = workspace_insert(ws.lines[line], ws.cursor_col, "x")
         ws.cursor_col += 1
         ws.completion = true
     }
@@ -126,12 +135,12 @@ pub fn RealisticWorkspace.stream_token(mut ws: RealisticWorkspace) {
     let token = ws.streamed
     ws.streamed += 1
     let last = ws.messages.len() - 1
-    if ws.messages[last].author != "Agent" || ws.messages[last].body.len() > 1200 {
-        ws.messages.push(AgentMessage { author: "Agent", body: "Streaming" })
+    if ws.messages[last].author != "Agent" || ws.messages[last].body.len() > 600 {
+        ws.messages.push(AgentMessage { author: "Agent", body: "Streaming token$token" })
         if ws.messages.len() > 8 { let _ = ws.messages.remove(0) ?? AgentMessage { author: "", body: "" } }
         return
     }
-    ws.messages[last].body.push(" token$token")
+    ws.messages[last].body.push(if token % 3 == 0 { "\ntoken$token" } else { " token$token" })
 }
 
 priv fn workspace_token_color(token: str, in_comment: bool) -> Rgba {
@@ -209,13 +218,14 @@ priv fn workspace_agent_panel(ws: RealisticWorkspace) -> Div {
     let panel = div().w(.Px(WORKSPACE_AGENT_WIDTH)).h_full().flex_shrink_0().flex_col().gap(8.0).p(8.0).overflow_hidden().bg(rgb(0x131C2E))
         .child(div().h(.Px(28.0)).w_full().items_center().justify_between().child(text("Agent").font_size(px(13.0)))
             .child(div().gap(6.0).child(workspace_icon(false)).child(workspace_icon(true))))
+    let thread = div().flex_1().w_full().flex_col().justify_end().gap(8.0).overflow_hidden()
     for message in ws.messages {
         let fill = if message.author == "You" { rgb(0x22314D) } else { rgb(0x1A253B) }
-        panel = panel.child(div().w_full().flex_col().gap(4.0).p(8.0).rounded(6.0).bg(fill)
+        thread = thread.child(div().w_full().flex_shrink_0().flex_col().gap(4.0).p(8.0).rounded(6.0).bg(fill)
             .child(text(message.author.clone()).font_size(px(12.0)).text_color(rgb(0x8A9BB8)))
             .child(text(message.body.clone()).w_full()))
     }
-    panel
+    panel.child(move thread)
 }
 
 priv fn workspace_completion(ws: RealisticWorkspace) -> Anchored {

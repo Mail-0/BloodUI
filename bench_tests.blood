@@ -30,6 +30,40 @@ test "dashboard table bench renders every non-virtualized row and routes hover s
     assert bench.stats.len() == 4
 }
 
+priv fn bench_find_run(frame: BenchFrame, needle: str) -> Option<TextRun> {
+    for batch in frame.paint.batches {
+        if batch is .TextRuns(runs) { for run in runs { if run.text.contains(needle) { return .Some(run.clone()) } } }
+    }
+    .None
+}
+
+test "dashboard click hits a row on the first measured frame" {
+    let bench = DashboardBench.open(30)?
+    defer bench.close()
+    let _ = bench.frame(.Click)?
+    assert bench.cx.app.read(bench.table()) { table => table.selected }?.is_some()
+}
+
+test "realistic workspace typing inserts at the caret and streamed tokens stay visible" {
+    let bench = RealisticBench.open()?
+    defer bench.close()
+    let _ = bench.frame(.Typing)?
+    let (line, col) = bench.cx.app.read(bench.workspace()) { ws => (ws.lines[ws.cursor_line].clone(), ws.cursor_col) }?
+    assert col == 5 && line.byte(4) == 120 && line.byte(5) != 120
+    for i in 0..400u64 {
+        let frame = bench.frame(.AgentStreaming)?
+        if i == 399 {
+            let .Some(run) = bench_find_run(frame, "token$i") else { assert false; return }
+            let .Some(mask) = run.content_mask else { assert false; return }
+            assert run.bounds.position.y.value >= mask.bounds.position.y.value
+            assert run.bounds.bottom_right().y.value <= mask.bounds.bottom_right().y.value
+            assert run.bounds.bottom_right().x.value <= mask.bounds.bottom_right().x.value
+        }
+    }
+    let streamed = bench.cx.app.read(bench.workspace()) { ws => ws.messages[ws.messages.len() - 1].body.clone() }?
+    assert streamed.contains("token399")
+}
+
 test "realistic workspace bench drives all nine GPUI frame scenarios" {
     let bench = RealisticBench.open()?
     defer bench.close()
