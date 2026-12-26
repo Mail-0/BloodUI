@@ -16,6 +16,11 @@ pub fn Div.id(move div: Div, move id: ElementId) -> Div {
     div
 }
 
+pub fn Div.id_shared(move div: Div, id: SharedString) -> Div {
+    div.element_id = .Some(ElementId.from_shared(id))
+    div
+}
+
 pub fn Div.child<E: IntoElement>(move div: Div, move child: E) -> Div {
     div.contents.push(child.into_element())
     div
@@ -39,6 +44,26 @@ pub fn Div.push<E: IntoUi>(move div: Div, move child: E, mut ui: Ui) -> Div {
     div.last_child = cid
     div.child_count += 1
     div
+}
+
+pub fn Div.push_text(move div: Div, content: SharedString, mut ui: Ui) -> Div {
+    let node = ui.text_shared(content)
+    div.push(node, mut ui)
+}
+
+pub fn Div.push_text_sized(move div: Div, content: SharedString, font_size: Pixels, mut ui: Ui) -> Div {
+    let node = ui.text_shared_sized(content, font_size)
+    div.push(node, mut ui)
+}
+
+pub fn Div.push_text_colored(move div: Div, content: SharedString, font_size: Pixels, color: Rgba, mut ui: Ui) -> Div {
+    let node = ui.text_shared_colored(content, font_size, color)
+    div.push(node, mut ui)
+}
+
+pub fn Div.push_str(move div: Div, content: str, mut ui: Ui) -> Div {
+    let node = ui.text_str(content)
+    div.push(node, mut ui)
 }
 
 pub fn Div.flex(move item: Div) -> Div { item.style.layout.display = .Flex; item }
