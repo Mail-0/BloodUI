@@ -16,7 +16,7 @@ pub struct RealisticWorkspace {
     pub entries: Vec<WorkspaceEntry> = []
     pub messages: Vec<AgentMessage> = []
     pub viewport: Size<Pixels>
-    pub scroll_line: u64 = 0
+    pub scroll_line: u64 = 120
     pub cursor_line: u64 = 140
     pub cursor_col: u64 = 16
     pub cursor_visible: bool = true
