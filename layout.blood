@@ -175,6 +175,7 @@ pub struct LayoutTree {
     priv cache_gen: u32
     priv has_computed: bool
     priv prev_valid: bool
+    priv mutated_in_place: bool
     priv prev_rem_size: f32
     pub incremental_reused: u64
     pub rem_size: f32
@@ -184,12 +185,12 @@ pub fn LayoutTree.new() -> LayoutTree {
     LayoutTree {
         nodes: [], rare_layouts: [], grid_styles: [], measure_cache: [],
         prev_cache: [], cur_cache: [], scratch: LayoutScratch {},
-        cache_gen: 0, has_computed: false, prev_valid: false, prev_rem_size: 16.0, incremental_reused: 0, rem_size: 16.0
+        cache_gen: 0, has_computed: false, prev_valid: false, mutated_in_place: false, prev_rem_size: 16.0, incremental_reused: 0, rem_size: 16.0
     }
 }
 
 pub fn LayoutTree.clear(mut tree: LayoutTree) {
-    if tree.has_computed {
+    if tree.has_computed && !tree.mutated_in_place {
         let old_prev = std.mem.take(mut tree.prev_cache)
         tree.prev_cache = std.mem.take(mut tree.cur_cache)
         tree.cur_cache = move old_prev
@@ -204,6 +205,7 @@ pub fn LayoutTree.clear(mut tree: LayoutTree) {
     tree.rare_layouts.clear()
     tree.grid_styles.clear()
     tree.has_computed = false
+    tree.mutated_in_place = false
 }
 
 @overflow(wrap)
@@ -536,12 +538,14 @@ pub fn LayoutTree.set_children(mut tree: LayoutTree, id: LayoutId, move children
     if id.value >= tree.nodes.len() { fail .MissingNode }
     validate_children(tree, id, children)?
     tree.prev_valid = false
+    tree.mutated_in_place = true
     commit_children(mut tree, id, move children)
 }
 
 pub fn LayoutTree.set_style(mut tree: LayoutTree, id: LayoutId, move style: LayoutStyle) -> () fails { LayoutError } {
     if id.value >= tree.nodes.len() { fail .MissingNode }
     tree.prev_valid = false
+    tree.mutated_in_place = true
     let old_rare = tree.nodes[id.value].rare_idx
     let old_grid = tree.nodes[id.value].grid_idx
     let LayoutStyle {
