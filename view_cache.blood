@@ -199,3 +199,8 @@ priv struct CachePaintReplay {
     priv dy: f32
     priv culled: bool
 }
+
+priv enum CachePaintAction {
+    Record(CachePaintRecord)
+    Replay(CachePaintReplay)
+}

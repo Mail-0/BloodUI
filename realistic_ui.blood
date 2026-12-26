@@ -275,146 +275,55 @@ pub fn RealisticWorkspace.view(ws: RealisticWorkspace) -> Div {
 
 priv fn ws_mix(a: u64, b: u64) -> u64 { ((a << 13) ^ (a >> 7)) ^ (b ^ 0x9E3779B97F4A7C15u64) }
 
-priv fn workspace_editor_cached(ws: RealisticWorkspace, pane: u64, cache: ViewCache, vw: u64, fs: u64) -> Div {
-    let gutter = ws.char_width() * 5.0 + 8.0
-    let visible = ws.visible_lines()
-    let start = if pane == 0 { ws.scroll_line } else { (ws.scroll_line + 500) % std.num.max(ws.lines.len(), 1) }
-    let end = std.num.min(start + visible, ws.lines.len())
-    let lh = ws.line_height()
-    let lines = div().flex_1().w_full().flex_col().relative().overflow_hidden().bg(rgb(0x1E2A40))
-    for index in start..end {
-        let key = "ws.line.$pane.$index"
-        let edit_ver = if index == ws.cursor_line { ws.typed } else { 0u64 }
-        let ver = ws_mix(ws_mix(vw, fs), edit_ver)
-        if cache.is_cached_unclipped(key, ver) {
-            lines = lines.child(cached_hit(move key, ver).h(.Px(lh)).w_full().flex_shrink_0())
-        } else {
-            lines = lines.child(cached(move key, ver, workspace_line(ws, index, gutter)))
-        }
-    }
-    if pane == 0 && ws.cursor_visible && ws.cursor_line >= start && ws.cursor_line < end {
-        let top = (ws.cursor_line - start).to_f32() * lh
-        lines = lines.child(div().absolute().top(.Px(top)).left(.Px(gutter + ws.cursor_col.to_f32() * ws.char_width()))
-            .w(.Px(2.0)).h(.Px(lh)).bg(rgb(0x82AAFF)))
-    }
-    let tab_key = "ws.tabs.$pane"
-    let tab_bar: AnyElement = if cache.is_cached(tab_key, vw) {
-        cached_hit(move tab_key, vw).h(.Px(WORKSPACE_TAB_HEIGHT)).w_full().flex_shrink_0().into_element()
-    } else {
-        let tabs = div().h_full().overflow_hidden()
-        for tab in 0..WORKSPACE_TABS_PER_PANE { tabs = tabs.child(workspace_tab("element_${pane}_$tab.rs", tab == 0)) }
-        cached(move tab_key, vw, div().h(.Px(WORKSPACE_TAB_HEIGHT)).w_full().flex_shrink_0().bg(rgb(0x152036)).child(move tabs)).into_element()
-    }
-    div().flex_1().h_full().flex_col()
-        .child(move tab_bar)
-        .child(move lines)
-}
-
-priv fn workspace_project_panel_cached(ws: RealisticWorkspace, cache: ViewCache, vh: u64) -> Div {
-    let panel = div().w(.Px(WORKSPACE_PANEL_WIDTH)).h_full().flex_shrink_0().flex_col().overflow_hidden().bg(rgb(0x152036))
-    let first = ws.first_entry()
-    let end = std.num.min(first + ws.visible_entries(), ws.entries.len())
-    for index in first..end {
-        let entry = ws.entries.get_view(index) ?? continue
-        let hovered = ws.hovered_entry is .Some(h) && h == index
-        let state = if index == ws.selected_entry { 2u64 } else if hovered { 1u64 } else { 0u64 }
-        let key = "ws.entry.$index"
-        let ver = ws_mix(ws_mix(vh, first), state)
-        if cache.is_cached(key, ver) {
-            panel = panel.child(cached_hit(move key, ver).h(.Px(WORKSPACE_ENTRY_HEIGHT)).w_full().flex_shrink_0())
-        } else {
-            let fill = if index == ws.selected_entry { rgb(0x2B4A7A) } else if hovered { rgb(0x22314D) } else { rgb(0x152036) }
-            panel = panel.child(cached(move key, ver,
-                div().id(ElementId.new("workspace.entry.$index")).h(.Px(WORKSPACE_ENTRY_HEIGHT)).w_full().flex_shrink_0()
-                    .items_center().gap(6.0).pl(8.0 + entry.depth.to_f32() * 12.0).bg(fill).cursor(.Pointer)
-                    .child(workspace_icon(entry.is_dir)).child(text(entry.name.clone()))))
-        }
-    }
-    panel
-}
-
-priv fn workspace_agent_panel_cached(ws: RealisticWorkspace, cache: ViewCache, vh: u64) -> Div {
-    let header_key = "ws.agent.header"
-    let header: AnyElement = if cache.is_cached(header_key, vh) {
-        cached_hit(header_key, vh).h(.Px(28.0)).w_full().into_element()
-    } else {
-        cached(header_key, vh,
-            div().h(.Px(28.0)).w_full().items_center().justify_between().child(text("Agent").font_size(px(13.0)))
-                .child(div().gap(6.0).child(workspace_icon(false)).child(workspace_icon(true)))).into_element()
-    }
-    let panel = div().w(.Px(WORKSPACE_AGENT_WIDTH)).h_full().flex_shrink_0().flex_col().gap(8.0).p(8.0).overflow_hidden().bg(rgb(0x131C2E))
-        .child(move header)
-    let thread = div().flex_1().w_full().flex_col().justify_end().gap(8.0).overflow_hidden()
-    for i in 0..ws.messages.len() {
-        let message = ws.messages.get_view(i) ?? continue
-        let key = "ws.msg.${message.id}"
-        let msg_ver = ws_mix(vh, message.body.len())
-        if cache.is_cached_unclipped(key, msg_ver) {
-            thread = thread.child(cached_hit(move key, msg_ver).w_full().flex_shrink_0())
-        } else {
-            let fill = if message.author == "You" { rgb(0x22314D) } else { rgb(0x1A253B) }
-            thread = thread.child(cached(move key, msg_ver,
-                div().w_full().flex_shrink_0().flex_col().gap(4.0).p(8.0).rounded(6.0).bg(fill)
-                    .child(text(message.author.clone()).font_size(px(12.0)).text_color(rgb(0x8A9BB8)))
-                    .child(text(message.body.clone()).w_full())))
-        }
-    }
-    panel.child(move thread)
-}
-
 pub fn RealisticWorkspace.view_cached(ws: RealisticWorkspace, cache: ViewCache) -> Div {
     let vw = (ws.viewport.width.value * 4.0).to_u64()
     let vh = (ws.viewport.height.value * 4.0).to_u64()
     let fs = (ws.font_size * 16.0).to_u64()
 
-    let title: AnyElement = if cache.is_cached("ws.title", vw) {
-        cached_hit("ws.title", vw).h(.Px(WORKSPACE_TITLE_HEIGHT)).w_full().flex_shrink_0().into_element()
-    } else {
-        cached("ws.title", vw,
-            div().h(.Px(WORKSPACE_TITLE_HEIGHT)).w_full().flex_shrink_0().items_center().justify_between().px(10.0).bg(rgb(0x0F1728))
-                .child(div().gap(8.0).items_center()
-                    .child(div().size(.Px(12.0), .Px(12.0)).rounded(6.0).bg(rgb(0xFF5F57)))
-                    .child(div().size(.Px(12.0), .Px(12.0)).rounded(6.0).bg(rgb(0xFEBC2E)))
-                    .child(div().size(.Px(12.0), .Px(12.0)).rounded(6.0).bg(rgb(0x28C840)))
-                    .child(text("bloodui")).child(text("main").text_color(rgb(0x8A9BB8))))
-                .child(div().gap(8.0).child(workspace_icon(false)).child(workspace_icon(true)).child(text("Share")))).into_element()
-    }
-
-    let status_ver = ws_mix(ws_mix(ws_mix(vw, ws.cursor_line), ws.cursor_col), fs)
-    let status: AnyElement = if cache.is_cached("ws.status", status_ver) {
-        cached_hit("ws.status", status_ver).h(.Px(WORKSPACE_STATUS_HEIGHT)).w_full().flex_shrink_0().into_element()
-    } else {
-        cached("ws.status", status_ver,
-            div().h(.Px(WORKSPACE_STATUS_HEIGHT)).w_full().flex_shrink_0().items_center().gap(16.0).px(10.0).bg(rgb(0x0F1728))
-                .child(text("main")).child(text("0 errors")).child(text("Ln ${ws.cursor_line + 1}, Col ${ws.cursor_col + 1}"))
-                .child(text("Rust")).child(text("UTF-8")).child(text("${ws.font_size.to_u64()}px"))).into_element()
-    }
+    let title = div().h(.Px(WORKSPACE_TITLE_HEIGHT)).w_full().flex_shrink_0().items_center().justify_between().px(10.0).bg(rgb(0x0F1728))
+        .child(div().gap(8.0).items_center()
+            .child(div().size(.Px(12.0), .Px(12.0)).rounded(6.0).bg(rgb(0xFF5F57)))
+            .child(div().size(.Px(12.0), .Px(12.0)).rounded(6.0).bg(rgb(0xFEBC2E)))
+            .child(div().size(.Px(12.0), .Px(12.0)).rounded(6.0).bg(rgb(0x28C840)))
+            .child(text("bloodui")).child(text("main").text_color(rgb(0x8A9BB8))))
+        .child(div().gap(8.0).child(workspace_icon(false)).child(workspace_icon(true)).child(text("Share")))
+    let status = div().h(.Px(WORKSPACE_STATUS_HEIGHT)).w_full().flex_shrink_0().items_center().gap(16.0).px(10.0).bg(rgb(0x0F1728))
+        .child(text("main")).child(text("0 errors")).child(text("Ln ${ws.cursor_line + 1}, Col ${ws.cursor_col + 1}"))
+        .child(text("Rust")).child(text("UTF-8")).child(text("${ws.font_size.to_u64()}px"))
 
     let hover_enc = if ws.hovered_entry is .Some(h) { h + 1 } else { 0u64 }
     let proj_ver = ws_mix(ws_mix(vh, ws.selected_entry), hover_enc)
     let project_panel: AnyElement = if cache.is_cached("ws.project", proj_ver) {
         cached_hit("ws.project", proj_ver).w(.Px(WORKSPACE_PANEL_WIDTH)).h_full().flex_shrink_0().into_element()
     } else {
-        cached("ws.project", proj_ver, workspace_project_panel_cached(ws, cache, vh)).into_element()
+        cached("ws.project", proj_ver, workspace_project_panel(ws)).into_element()
+    }
+
+    let cursor_enc = if ws.cursor_visible { 1u64 } else { 0u64 }
+    let ed0_ver = ws_mix(ws_mix(ws_mix(ws_mix(ws_mix(ws_mix(vw, vh), ws.scroll_line), fs), ws.typed), ws.cursor_line), ws_mix(ws.cursor_col, cursor_enc))
+    let editor_0: AnyElement = if cache.is_cached("ws.editor.0", ed0_ver) {
+        cached_hit("ws.editor.0", ed0_ver).flex_1().h_full().into_element()
+    } else {
+        cached("ws.editor.0", ed0_ver, workspace_editor(ws, 0)).into_element()
     }
 
     let ed1_ver = ws_mix(ws_mix(ws_mix(vw, vh), ws.scroll_line), fs)
     let editor_1: AnyElement = if cache.is_cached("ws.editor.1", ed1_ver) {
         cached_hit("ws.editor.1", ed1_ver).flex_1().h_full().into_element()
     } else {
-        cached("ws.editor.1", ed1_ver, workspace_editor_cached(ws, 1, cache, vw, fs)).into_element()
+        cached("ws.editor.1", ed1_ver, workspace_editor(ws, 1)).into_element()
     }
 
     let agent_ver = ws_mix(vh, ws.streamed)
     let agent_panel: AnyElement = if cache.is_cached("ws.agent", agent_ver) {
         cached_hit("ws.agent", agent_ver).w(.Px(WORKSPACE_AGENT_WIDTH)).h_full().flex_shrink_0().into_element()
     } else {
-        cached("ws.agent", agent_ver, workspace_agent_panel_cached(ws, cache, vh)).into_element()
+        cached("ws.agent", agent_ver, workspace_agent_panel(ws)).into_element()
     }
 
     let body = div().flex_1().w_full().overflow_hidden()
         .child(move project_panel)
-        .child(workspace_editor_cached(ws, 0, cache, vw, fs))
+        .child(move editor_0)
         .child(move editor_1)
         .child(move agent_panel)
     let root = div().size_full().flex_col().bg(rgb(0x111A2C)).text_color(rgb(0xD6DEEB)).child(move title).child(move body).child(move status)

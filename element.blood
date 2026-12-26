@@ -161,7 +161,7 @@ pub struct ElementLayout {
     priv children: Vec<ElementLayout>
     priv extra: Option<ExtraPaint> = .None
     priv anchor: Option<AnchorPlacement> = .None
-    priv cache_info: Option<CacheLayoutInfo> = .None
+    priv cache_info: Vec<CacheLayoutInfo> = []
 }
 
 priv fn request_element(move element: AnyElement, mut tree: LayoutTree, mut system: TextSystem, cache: ViewCache) -> ElementLayout fails { LayoutError } {
@@ -202,14 +202,14 @@ priv fn request_element(move element: AnyElement, mut tree: LayoutTree, mut syst
                     style,
                     shaped_text: .None,
                     children: [],
-                    cache_info: .Some(.Hit { key, version, entry, fallback: move child })
+                    cache_info: [.Hit { key, version, entry, fallback: move child }]
                 }
             }
             if !child.is_empty() {
                 let inner = child.pop() ?? .Div(div())
                 let requested = request_element(move inner, mut tree, mut system, cache)?
                 let recorded_layout = if has_outer_style { style.layout.clone() } else { requested.style.layout.clone() }
-                requested.cache_info = .Some(.Miss { key, version, layout_style: recorded_layout })
+                requested.cache_info = [.Miss { key, version, layout_style: recorded_layout }]
                 return requested
             }
             let layout_id = tree.add_leaf(style.layout.clone())
@@ -231,8 +231,7 @@ priv struct PaintNode {
     priv opacity: f32
     priv children: Vec<PaintNode>
     priv extra: Option<ExtraPaint>
-    priv cache_record: Option<CachePaintRecord> = .None
-    priv cache_replay: Option<CachePaintReplay> = .None
+    priv cache_paint: Vec<CachePaintAction> = []
 }
 
 @derive(Copy)
@@ -291,7 +290,9 @@ priv fn prepare_node(
         translation = point(px(anchored_origin.x.value - origin.x.value), px(anchored_origin.y.value - origin.y.value))
     }
     let clip = placement.clip
-    if move cache_info is .Some(info) {
+    if !cache_info.is_empty() {
+        let maybe_info: Option<CacheLayoutInfo> = try { cache_info.pop()? }
+        let .Some(info) = move maybe_info else { return .None }
         match move info {
             .Hit { key, version, entry, fallback } => {
                 if can_reuse_cached(entry, bounds, clip) {
@@ -309,7 +310,7 @@ priv fn prepare_node(
                         opacity: inherited_opacity,
                         children: [],
                         extra: .None,
-                        cache_replay: .Some(CachePaintReplay { key, entry, dx, dy, culled })
+                        cache_paint: [.Replay(CachePaintReplay { key, entry, dx, dy, culled })]
                     })
                 }
                 if !fallback.is_empty() {
@@ -319,7 +320,7 @@ priv fn prepare_node(
                     let sub_req = request_element(move inner, mut sub_tree, mut system, empty_cache)?
                     let recorded_layout = sub_req.style.layout.clone()
                     let _ = sub_tree.compute_layout(sub_req.layout_id, size<AvailableSpace>(.Definite(extent.width.value), .Definite(extent.height.value)))?
-                    sub_req.cache_info = .Some(.Miss { key, version, layout_style: recorded_layout })
+                    sub_req.cache_info = [.Miss { key, version, layout_style: recorded_layout }]
                     let sub_placement = PaintPlacement { clip, viewport: placement.viewport, translation: bounds.origin() }
                     return prepare_node(move sub_req, sub_tree, sub_placement, inherited_color, inherited_opacity, mut hitboxes, mut system)?
                 }
@@ -333,12 +334,12 @@ priv fn prepare_node(
                     let captured_hb = slice_hitboxes(hitboxes, start_hb)
                     let culled = !bounds.intersects(clip)
                     let fully_unclipped = !culled && bounds_inside(bounds, clip)
-                    node.cache_record = .Some(CachePaintRecord {
+                    node.cache_paint = [.Record(CachePaintRecord {
                         key, version, layout_style, bounds, clip,
                         was_fully_unclipped: fully_unclipped,
                         was_culled: culled,
                         hitboxes: captured_hb
-                    })
+                    })]
                     return .Some(move node)
                 }
                 return .None
@@ -438,17 +439,26 @@ priv fn paint_text(shaped: ElementText, origin: Point<Pixels>, color: Rgba, opac
 }
 
 priv fn paint_node(move node: PaintNode, mut commands: Vec<PaintCommand>, mut scene: Scene, atlas: SpriteAtlas, mut cache: ViewCache) {
-    let PaintNode { bounds, style, border, clip, shaped_text, text_color, opacity, children, extra, cache_record, cache_replay } = move node
-    if move cache_replay is .Some(replay) {
-        if !replay.culled {
-            for cmd in replay.entry.commands {
-                commands.push(shift_command(cmd, replay.dx, replay.dy))
+    let PaintNode { bounds, style, border, clip, shaped_text, text_color, opacity, children, extra, cache_paint } = move node
+    let record_opt: Option<CachePaintRecord> = .None
+    if !cache_paint.is_empty() {
+        let maybe_action: Option<CachePaintAction> = try { cache_paint.pop()? }
+        if move maybe_action is .Some(action) {
+            match move action {
+                .Replay(replay) => {
+                    if !replay.culled {
+                        for cmd in replay.entry.commands {
+                            commands.push(shift_command(cmd, replay.dx, replay.dy))
+                        }
+                        scene_replay_primitives(mut scene, replay.entry.primitives, replay.dx, replay.dy)
+                    }
+                    view_cache_store(mut cache, move replay.key, move replay.entry)
+                    cache.hits += 1
+                    return
+                }
+                .Record(record) => { record_opt = .Some(move record) }
             }
-            scene_replay_primitives(mut scene, replay.entry.primitives, replay.dx, replay.dy)
         }
-        view_cache_store(mut cache, move replay.key, move replay.entry)
-        cache.hits += 1
-        return
     }
     let start_cmd = commands.len()
     let start_prim = scene_entry_count(scene)
@@ -493,7 +503,7 @@ priv fn paint_node(move node: PaintNode, mut commands: Vec<PaintCommand>, mut sc
         commands.push(.PopClip)
         let _ = scene.pop_content_mask()
     }
-    if move cache_record is .Some(record) {
+    if move record_opt is .Some(record) {
         let captured_cmds = slice_commands(commands, start_cmd)
         let captured_prims = scene_slice_primitives(scene, start_prim)
         view_cache_store(mut cache, move record.key, CachedSubtree {
