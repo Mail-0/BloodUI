@@ -50,6 +50,9 @@ pub struct Window {
     priv view_cache: ViewCache
     priv sprite_atlas: SpriteAtlas
     priv deferred: DeferredQueue
+    priv layout_tree: LayoutTree = LayoutTree { nodes: [], child_pool: [], measure_cache: [], scratch: LayoutScratch {}, cache_gen: 0, has_computed: false, rem_size: 16.0 }
+    priv render_arena: RenderArena = RenderArena { nodes: [], texts: [], rare: [] }
+    priv child_scratch: Vec<LayoutId> = []
     priv focus_map: FocusMap
     priv keymap: Keymap
     priv pending_keys: Vec<Keystroke>

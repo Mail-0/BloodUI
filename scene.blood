@@ -322,6 +322,18 @@ priv fn ordered_primitives(scene: Scene) -> Vec<(u64, u64)> {
 
 pub fn Scene.finish(scene: Scene) -> Vec<PrimitiveBatch> {
     let batches: Vec<PrimitiveBatch> = []
+    let n = scene.entries.len()
+    let sorted = true
+    let prev_order: u64 = 0
+    for i in 0..n {
+        let o = scene.entries[i].order
+        if i > 0 && o < prev_order { sorted = false; break }
+        prev_order = o
+    }
+    if sorted {
+        for i in 0..n { append_batch(mut batches, scene.entries[i].primitive) }
+        return batches
+    }
     for (_, sequence) in ordered_primitives(scene) { append_batch(mut batches, scene.entries[sequence].primitive) }
     batches
 }
