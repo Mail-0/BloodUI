@@ -418,8 +418,9 @@ priv fn shape_truetype_line(mut system: TextSystem, text: str, font_size: Pixels
     let size_cache_idx = system.atlas.size_cache_index(active_font_id, font_size.value)
     let has_kern = system.fonts[active_font_idx].face.has_kerning()
     let scale = font_size.value / system.fonts[active_font_idx].face.units_per_em.to_f32()
-    let max_ascent = system.fonts[active_font_idx].face.ascent.to_f32() * scale
-    let max_descent = (-system.fonts[active_font_idx].face.descent.to_i32()).to_f32() * scale
+    let max_ascent: f32 = 0.0
+    let max_descent: f32 = 0.0
+    let has_metrics = false
     let prev_glyph: Option<GlyphId> = .None
 
     for codepoint in text.chars() {
@@ -435,8 +436,11 @@ priv fn shape_truetype_line(mut system: TextSystem, text: str, font_size: Pixels
             size_cache_idx = system.atlas.size_cache_index(active_font_id, font_size.value)
             has_kern = system.fonts[active_font_idx].face.has_kerning()
             scale = font_size.value / system.fonts[active_font_idx].face.units_per_em.to_f32()
-            max_ascent = std.num.max(max_ascent, system.fonts[active_font_idx].face.ascent.to_f32() * scale)
-            max_descent = std.num.max(max_descent, (-system.fonts[active_font_idx].face.descent.to_i32()).to_f32() * scale)
+            let run_ascent = system.fonts[active_font_idx].face.ascent.to_f32() * scale
+            let run_descent = (-system.fonts[active_font_idx].face.descent.to_i32()).to_f32() * scale
+            max_ascent = if has_metrics { std.num.max(max_ascent, run_ascent) } else { run_ascent }
+            max_descent = if has_metrics { std.num.max(max_descent, run_descent) } else { run_descent }
+            has_metrics = true
             prev_glyph = .None
         }
         if index >= run_end && run_index == runs.len() {
@@ -450,6 +454,11 @@ priv fn shape_truetype_line(mut system: TextSystem, text: str, font_size: Pixels
             size_cache_idx = system.atlas.size_cache_index(active_font_id, font_size.value)
             has_kern = system.fonts[active_font_idx].face.has_kerning()
             scale = font_size.value / system.fonts[active_font_idx].face.units_per_em.to_f32()
+            let run_ascent = system.fonts[active_font_idx].face.ascent.to_f32() * scale
+            let run_descent = (-system.fonts[active_font_idx].face.descent.to_i32()).to_f32() * scale
+            max_ascent = if has_metrics { std.num.max(max_ascent, run_ascent) } else { run_ascent }
+            max_descent = if has_metrics { std.num.max(max_descent, run_descent) } else { run_descent }
+            has_metrics = true
             prev_glyph = .None
         }
 
@@ -487,6 +496,10 @@ priv fn shape_truetype_line(mut system: TextSystem, text: str, font_size: Pixels
     }
     if !glyphs.is_empty() {
         shaped.push(ShapedRun { font: active.font.clone(), glyphs, underline: active.underline })
+    }
+    if !has_metrics {
+        max_ascent = system.fonts[active_font_idx].face.ascent.to_f32() * scale
+        max_descent = (-system.fonts[active_font_idx].face.descent.to_i32()).to_f32() * scale
     }
     ShapedLine {
         text: text.clone(), font_size, width: px(x),
