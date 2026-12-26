@@ -350,17 +350,55 @@ pub fn LayoutTree.set_children(mut tree: LayoutTree, id: LayoutId, move children
 
 pub fn LayoutTree.set_style(mut tree: LayoutTree, id: LayoutId, move style: LayoutStyle) -> () fails { LayoutError } {
     if id.value >= tree.nodes.len() { fail .MissingNode }
-    let old_first = tree.nodes[id.value].first_child
-    let old_last = tree.nodes[id.value].last_child
-    let old_next = tree.nodes[id.value].next_sibling
-    let old_len = tree.nodes[id.value].children_len
-    let old_parent = tree.nodes[id.value].parent
-    let old_min = tree.nodes[id.value].min_content
-    let old_max = tree.nodes[id.value].max_content
-    let updated = make_layout_node(mut tree, move style, old_first, old_last, old_len, old_min, old_max)
-    updated.next_sibling = old_next
-    updated.parent = old_parent
-    tree.nodes[id.value] = move updated
+    let old_rare = tree.nodes[id.value].rare_idx
+    let old_grid = tree.nodes[id.value].grid_idx
+    let LayoutStyle {
+        display, flex_direction, flex_wrap, flex_grow, flex_shrink, flex_basis,
+        align_items, align_self, align_content, justify_content, position, overflow,
+        box_size, gap, padding, rare, grid
+    } = move style
+    let rare_idx = if !rare.is_empty() {
+        let r = rare.pop() ?? RareLayout {}
+        if old_rare != LAYOUT_NONE {
+            tree.rare_layouts[old_rare.to_u64()] = r
+            old_rare
+        } else {
+            let idx = tree.rare_layouts.len().to_u32()
+            tree.rare_layouts.push(r)
+            idx
+        }
+    } else { LAYOUT_NONE }
+    let grid_idx = if !grid.is_empty() {
+        let g = grid.pop() ?? GridStyle {}
+        if old_grid != LAYOUT_NONE {
+            tree.grid_styles[old_grid.to_u64()] = move g
+            old_grid
+        } else {
+            let idx = tree.grid_styles.len().to_u32()
+            tree.grid_styles.push(move g)
+            idx
+        }
+    } else {
+        if old_grid != LAYOUT_NONE { tree.grid_styles[old_grid.to_u64()] = GridStyle {} }
+        LAYOUT_NONE
+    }
+    tree.nodes[id.value].display = display
+    tree.nodes[id.value].flex_direction = flex_direction
+    tree.nodes[id.value].flex_wrap = flex_wrap
+    tree.nodes[id.value].flex_grow = flex_grow
+    tree.nodes[id.value].flex_shrink = flex_shrink
+    tree.nodes[id.value].flex_basis = flex_basis
+    tree.nodes[id.value].align_items = align_items
+    tree.nodes[id.value].align_self = align_self
+    tree.nodes[id.value].align_content = align_content
+    tree.nodes[id.value].justify_content = justify_content
+    tree.nodes[id.value].position = position
+    tree.nodes[id.value].overflow = overflow
+    tree.nodes[id.value].box_size = box_size
+    tree.nodes[id.value].gap = gap
+    tree.nodes[id.value].padding = padding
+    tree.nodes[id.value].rare_idx = rare_idx
+    tree.nodes[id.value].grid_idx = grid_idx
 }
 
 pub fn LayoutTree.bounds(tree: LayoutTree, id: LayoutId) -> Option<Bounds<Pixels>> {
