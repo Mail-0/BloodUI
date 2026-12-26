@@ -96,3 +96,23 @@ test "cached element invalidates on clear and falls back on size change" {
     window.clear_view_cache()
     assert !window.is_cached("fluid", 1)
 }
+
+priv fn render_padded_clipped(mut w: Window) -> PaintFrame fails { LayoutError, ElementError } {
+    w.render(
+        div().size_full().flex_col().justify_end().overflow_hidden()
+            .child(cached("msg", 1, div().id(ElementId.new("msg")).w_full().flex_shrink_0().flex_col().p(8.0).bg(rgb(0x1A253B))
+                .child(text("clipped padded bubble"))))
+            .child(div().w_full().h(Length.Px(190.0)).flex_shrink_0())
+    )?
+}
+
+test "padded cached element does not double-count padding on reuse" {
+    let window = test_cache_window(300.0, 200.0)?
+    let f1 = render_padded_clipped(mut window)?
+    let h1 = f1.hitboxes[0].bounds.size().height
+    let f2 = render_padded_clipped(mut window)?
+    let h2 = f2.hitboxes[0].bounds.size().height
+    let f3 = render_padded_clipped(mut window)?
+    let h3 = f3.hitboxes[0].bounds.size().height
+    assert h1 == h2 && h2 == h3
+}

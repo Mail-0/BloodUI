@@ -185,6 +185,9 @@ priv fn request_element(move element: AnyElement, mut tree: LayoutTree, mut syst
             let CachedElement { key, version, style, has_outer_style, child } = move cached_el
             if view_cache_lookup_prev(cache, key, version) is .Some(entry) {
                 let leaf_layout = if has_outer_style { style.layout.clone() } else { entry.layout_style.clone() }
+                let zero_edges = Edges { top: Length.Px(0.0), right: Length.Px(0.0), bottom: Length.Px(0.0), left: Length.Px(0.0) }
+                leaf_layout.padding = zero_edges
+                leaf_layout.border = zero_edges
                 let es = entry.bounds.size()
                 let intrinsic = size(es.width.value, es.height.value)
                 let layout_id = tree.add_measured_leaf(leaf_layout, intrinsic, intrinsic)
