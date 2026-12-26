@@ -1,0 +1,254 @@
+namespace bloodui
+
+@derive(Eq, Hash)
+pub struct ElementId { pub value: str }
+
+pub fn ElementId.new(move value: str) -> ElementId { ElementId { value } }
+
+@derive(Copy, Eq, Hash)
+pub struct HitboxId { pub value: u64 }
+
+pub struct Hitbox {
+    pub id: HitboxId
+    pub element_id: Option<ElementId>
+    pub bounds: Bounds<Pixels>
+    pub cursor: CursorStyle
+}
+
+pub enum PaintCommand {
+    Quad {
+        bounds: Bounds<Pixels>
+        background: Option<Rgba>
+        border_color: Option<Rgba>
+        border: Edges<Pixels>
+        radius: Pixels
+        opacity: f32
+    }
+    Text { bounds: Bounds<Pixels>, content: str, color: Rgba, opacity: f32 }
+    Shadow { bounds: Bounds<Pixels>, shadow: BoxShadow, radius: Pixels, opacity: f32 }
+    PushClip { bounds: Bounds<Pixels>, radius: Pixels }
+    PopClip
+}
+
+pub enum AnyElement { Div(Div), Text(TextElement) }
+
+pub trait IntoElement {
+    fn into_element(move item: Self) -> AnyElement
+
+    fn request_layout(move item: Self, mut tree: LayoutTree) -> ElementLayout fails { LayoutError } {
+        request_element(IntoElement.into_element(move item), mut tree)?
+    }
+}
+
+impl IntoElement for AnyElement {
+    fn into_element(move item: Self) -> AnyElement { item }
+}
+
+impl Styled for AnyElement {
+    fn refine(move item: Self, move refinement: StyleRefinement) -> Self {
+        match move item {
+            .Div(div) => .Div(div.refine(move refinement))
+            .Text(text) => .Text(text.refine(move refinement))
+        }
+    }
+}
+
+pub struct TextElement {
+    priv content: str
+    priv element_id: Option<ElementId>
+    priv style: Style
+}
+
+pub fn text(move content: str) -> TextElement { TextElement { content, element_id: .None, style: Style {} } }
+
+pub fn TextElement.id(move text: TextElement, move id: ElementId) -> TextElement {
+    text.element_id = .Some(move id)
+    text
+}
+
+impl IntoElement for TextElement {
+    fn into_element(move item: Self) -> AnyElement { .Text(move item) }
+}
+
+impl Styled for TextElement {
+    fn refine(move item: Self, move refinement: StyleRefinement) -> Self {
+        item.style.refine(move refinement)
+        item
+    }
+}
+
+priv fn text_intrinsic(content: str) -> (Size<f32>, Size<f32>) {
+    let widest: u64 = 0
+    let line: u64 = 0
+    let word: u64 = 0
+    let longest_word: u64 = 0
+    let lines: u64 = 1
+    for c in content.chars() {
+        if c == 10 {
+            widest = std.num.max(widest, line)
+            longest_word = std.num.max(longest_word, word)
+            line = 0
+            word = 0
+            lines += 1
+        } else if c == 32 || c == 9 {
+            longest_word = std.num.max(longest_word, word)
+            word = 0
+            line += if c == 9 { 4 } else { 1 }
+        } else {
+            line += 1
+            word += 1
+        }
+    }
+    let height = if content.is_empty() { 0.0 } else { lines.to_f32() * 16.0 }
+    (size(std.num.max(longest_word, word).to_f32() * 8.0, height), size(std.num.max(widest, line).to_f32() * 8.0, height))
+}
+
+pub struct ElementLayout {
+    pub layout_id: LayoutId
+    priv element_id: Option<ElementId>
+    priv style: Style
+    priv content: Option<str>
+    priv children: Vec<ElementLayout>
+}
+
+priv fn request_element(move element: AnyElement, mut tree: LayoutTree) -> ElementLayout fails { LayoutError } {
+    match move element {
+        .Div(div) => {
+            let (id, style, elements) = take_div(move div)
+            let children: Vec<ElementLayout> = []
+            let ids: Vec<LayoutId> = []
+            for child in move elements {
+                let requested = request_element(move child, mut tree)?
+                ids.push(requested.layout_id)
+                children.push(move requested)
+            }
+            let layout_id = tree.add_node(style.layout.clone(), move ids)?
+            ElementLayout { layout_id, element_id: id, style, content: .None, children }
+        }
+        .Text(text) => {
+            let TextElement { content, element_id, style } = move text
+            let (min, max) = text_intrinsic(content)
+            let layout_id = tree.add_measured_leaf(style.layout.clone(), min, max)
+            ElementLayout { layout_id, element_id, style, content: .Some(move content), children: [] }
+        }
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ElementError { NotLaidOut }
+
+priv struct PaintNode {
+    priv bounds: Bounds<Pixels>
+    priv border: Edges<Pixels>
+    priv clip: Option<Bounds<Pixels>>
+    priv style: Style
+    priv content: Option<str>
+    priv text_color: Rgba
+    priv opacity: f32
+    priv children: Vec<PaintNode>
+}
+
+pub struct Prepaint {
+    pub window_id: WindowId
+    pub viewport: Bounds<Pixels>
+    pub hitboxes: Vec<Hitbox>
+    priv root: Option<PaintNode>
+}
+
+pub struct PaintFrame {
+    pub window_id: WindowId
+    pub viewport: Bounds<Pixels>
+    pub hitboxes: Vec<Hitbox>
+    pub commands: Vec<PaintCommand>
+}
+
+priv fn intersect_bounds(a: Bounds<Pixels>, b: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+    if !a.intersects(b) { return .None }
+    let pa = a.origin()
+    let pb = b.origin()
+    let ea = a.bottom_right()
+    let eb = b.bottom_right()
+    .Some(Bounds.from_corners(
+        point(px(std.num.max(pa.x.value, pb.x.value)), px(std.num.max(pa.y.value, pb.y.value))),
+        point(px(std.num.min(ea.x.value, eb.x.value)), px(std.num.min(ea.y.value, eb.y.value)))
+    ))
+}
+
+priv fn pixel_edges(edges: Edges<f32>) -> Edges<Pixels> {
+    Edges { top: px(edges.top), right: px(edges.right), bottom: px(edges.bottom), left: px(edges.left) }
+}
+
+priv fn prepare_node(
+    move element: ElementLayout, tree: LayoutTree, clip: Bounds<Pixels>, inherited_color: Rgba,
+    inherited_opacity: f32, mut hitboxes: Vec<Hitbox>
+) -> Option<PaintNode> fails { ElementError } {
+    if element.style.layout.display == .None { return .None }
+    let .Some(bounds) = tree.bounds(element.layout_id) else { fail .NotLaidOut }
+    let ElementLayout { layout_id, element_id, style, content, children } = move element
+    if element_id.is_some() || style.cursor != .Default {
+        if intersect_bounds(bounds, clip) is .Some(hit_bounds) {
+            hitboxes.push(Hitbox {
+                id: HitboxId { value: hitboxes.len() },
+                element_id: move element_id,
+                bounds: hit_bounds,
+                cursor: style.cursor
+            })
+        }
+    }
+    let text_color = style.text_color ?? inherited_color
+    let opacity = style.opacity * inherited_opacity
+    let border = pixel_edges(layout_border(tree, layout_id))
+    let prepared: Vec<PaintNode> = []
+    let child_clip: Option<Bounds<Pixels>> = if style.layout.overflow == .Visible { .Some(clip) } else { intersect_bounds(clip, bounds.inset_edges(border)) }
+    if child_clip is .Some(next_clip) {
+        for child in move children {
+            let maybe_child = prepare_node(move child, tree, next_clip, text_color, opacity, mut hitboxes)?
+            if move maybe_child is .Some(node) { prepared.push(move node) }
+        }
+    }
+    let paint_clip: Option<Bounds<Pixels>> = if style.layout.overflow == .Visible { .None } else { child_clip }
+    .Some(PaintNode { bounds, border, clip: paint_clip, style, content, text_color, opacity, children: prepared })
+}
+
+pub fn ElementLayout.prepaint(move element: ElementLayout, tree: LayoutTree, window: Window) -> Prepaint fails { ElementError } {
+    let viewport = Bounds.new(point(px(0.0), px(0.0)), window.viewport_size())
+    let hitboxes: Vec<Hitbox> = []
+    let root = prepare_node(move element, tree, viewport, rgb(0x000000), 1.0, mut hitboxes)?
+    Prepaint { window_id: window.id(), viewport, hitboxes, root }
+}
+
+priv fn paint_node(move node: PaintNode, mut commands: Vec<PaintCommand>) {
+    let PaintNode { bounds, style, border, clip, content, text_color, opacity, children } = move node
+    for shadow in style.shadows {
+        commands.push(.Shadow { bounds, shadow, radius: style.corner_radius, opacity })
+    }
+    if style.background.is_some() || style.border_color.is_some() {
+        commands.push(.Quad { bounds, background: style.background, border_color: style.border_color, border, radius: style.corner_radius, opacity })
+    }
+    if clip is .Some(bounds) { commands.push(.PushClip { bounds, radius: style.corner_radius }) }
+    if move content is .Some(value) {
+        if !value.is_empty() && (style.layout.overflow == .Visible || clip.is_some()) {
+            commands.push(.Text { bounds, content: move value, color: text_color, opacity })
+        }
+    }
+    for child in move children { paint_node(move child, mut commands) }
+    if clip.is_some() { commands.push(.PopClip) }
+}
+
+pub fn Prepaint.paint(move prepared: Prepaint) -> PaintFrame {
+    let Prepaint { window_id, viewport, hitboxes, root } = move prepared
+    let commands: Vec<PaintCommand> = []
+    if move root is .Some(root) { paint_node(move root, mut commands) }
+    PaintFrame { window_id, viewport, hitboxes, commands }
+}
+
+pub fn Window.render<E: IntoElement>(mut window: Window, move element: E) -> PaintFrame fails { LayoutError, ElementError } {
+    let tree = LayoutTree.new()
+    let requested = element.request_layout(mut tree)?
+    let viewport = window.viewport_size()
+    let _ = tree.compute_layout(requested.layout_id, size<AvailableSpace>(.Definite(viewport.width.value), .Definite(viewport.height.value)))?
+    let prepared = requested.prepaint(tree, window)?
+    let frame = prepared.paint()
+    let _ = window.refresh()
+    frame
+}

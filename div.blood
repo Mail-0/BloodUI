@@ -1,0 +1,40 @@
+namespace bloodui
+
+pub struct Div {
+    priv element_id: Option<ElementId>
+    priv style: Style
+    priv contents: Vec<AnyElement>
+}
+
+pub fn div() -> Div { Div { element_id: .None, style: Style {}, contents: [] } }
+
+pub fn Div.id(move div: Div, move id: ElementId) -> Div {
+    div.element_id = .Some(move id)
+    div
+}
+
+pub fn Div.child<E: IntoElement>(move div: Div, move child: E) -> Div {
+    div.contents.push(child.into_element())
+    div
+}
+
+pub fn Div.children(move div: Div, move children: Vec<AnyElement>) -> Div {
+    for child in move children { div.contents.push(move child) }
+    div
+}
+
+priv fn take_div(move div: Div) -> (Option<ElementId>, Style, Vec<AnyElement>) {
+    let Div { element_id, style, contents } = move div
+    (element_id, style, contents)
+}
+
+impl IntoElement for Div {
+    fn into_element(move item: Self) -> AnyElement { .Div(move item) }
+}
+
+impl Styled for Div {
+    fn refine(move item: Self, move refinement: StyleRefinement) -> Self {
+        item.style.refine(move refinement)
+        item
+    }
+}

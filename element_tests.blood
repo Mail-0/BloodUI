@@ -1,0 +1,99 @@
+namespace bloodui
+
+priv fn element_window() -> Window fails { WindowError } {
+    let bounds = Bounds.new(point(px(0.0), px(0.0)), size(px(120.0), px(80.0)))
+    Window.new(WindowId { value: 7 }, WindowOptions { bounds: .Windowed { bounds }, title: "Headless elements" })?
+}
+
+priv fn element_rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+    Bounds.new(point(px(x), px(y)), size(px(w), px(h)))
+}
+
+test "styled div flows through layout and prepaint into ordered paint commands" {
+    let window = element_window()?
+    let shadow = BoxShadow { color: rgba(0x00000040), offset: point(px(1.0), px(2.0)), blur_radius: px(3.0), spread_radius: px(0.0) }
+    let root = div().id(ElementId.new("root"))
+        .flex().flex_col().size_full().p(5.0).px(10.0).pt(4.0).gap(8.0)
+        .items_start().justify_start().bg(rgb(0x102030)).text_color(rgb(0xFFEEDD))
+        .border_1().border_color(rgb(0x001122)).rounded(4.0).shadow(shadow).opacity(0.5)
+        .child(text("hi").id(ElementId.new("label")).cursor(.Text))
+        .child(div().w(.Px(30.0)).h(.Px(10.0)).bg(rgb(0xFFFFFF)))
+    let tree = LayoutTree.new()
+    let requested = root.request_layout(mut tree)?
+    let bounds = tree.compute_layout(requested.layout_id, size<AvailableSpace>(.Definite(120.0), .Definite(80.0)))?
+    assert bounds == element_rect(0.0, 0.0, 120.0, 80.0)
+    let prepared = requested.prepaint(tree, window)?
+    assert prepared.hitboxes.len() == 2
+    assert prepared.hitboxes[0].element_id == .Some(ElementId.new("root"))
+    assert prepared.hitboxes[1].element_id == .Some(ElementId.new("label"))
+    assert prepared.hitboxes[1].cursor == .Text
+    assert prepared.hitboxes[1].bounds == element_rect(11.0, 5.0, 16.0, 16.0)
+    let frame = prepared.paint()
+    assert frame.window_id == window.id()
+    assert frame.commands.len() == 4
+    assert frame.commands[0] is .Shadow { .. }
+    let .Quad { background, border, radius, opacity, .. } = frame.commands[1] else { assert false; return }
+    assert background == .Some(rgb(0x102030))
+    assert border == Edges.all(px(1.0))
+    assert radius == px(4.0) && opacity == 0.5
+    let .Text { bounds, content, color, opacity } = frame.commands[2] else { assert false; return }
+    assert bounds == element_rect(11.0, 5.0, 16.0, 16.0)
+    assert content == "hi" && color == rgb(0xFFEEDD) && opacity == 0.5
+    let .Quad { bounds, .. } = frame.commands[3] else { assert false; return }
+    assert bounds == element_rect(11.0, 29.0, 30.0, 10.0)
+}
+
+test "window render clips hitboxes and excludes hidden and empty elements" {
+    let window = element_window()?
+    let root = div().size(.Px(50.0), .Px(40.0)).relative().overflow_hidden()
+        .bg(rgb(0x221100))
+        .children([
+            div().id(ElementId.new("overlay")).absolute().left(.Px(40.0)).top(.Px(30.0))
+                .size(.Px(20.0), .Px(20.0)).bg(rgb(0xAA0000)).into_element(),
+            div().refine(.Display(.None)).child(text("not visible")).into_element(),
+            text("").into_element()
+        ])
+    let frame = window.render(move root)?
+    assert window.frame_count() == 1 && !window.is_dirty()
+    assert frame.hitboxes.len() == 1
+    assert frame.hitboxes[0].bounds == element_rect(40.0, 30.0, 10.0, 10.0)
+    assert frame.commands.len() == 4
+    let .PushClip { bounds, .. } = frame.commands[1] else { assert false; return }
+    assert bounds == element_rect(0.0, 0.0, 50.0, 40.0)
+    assert frame.commands[2] is .Quad { .. }
+    assert frame.commands[3] is .PopClip
+    let empty_frame = window.render(div())?
+    assert empty_frame.hitboxes.is_empty() && empty_frame.commands.is_empty()
+    assert window.frame_count() == 1
+}
+
+test "prepaint rejects elements before layout and intrinsic text measures unicode" {
+    let window = element_window()?
+    let tree = LayoutTree.new()
+    let early = text("hello").request_layout(mut tree)?
+    assert (try { early.prepaint(tree, window)? }) is .Err(.NotLaidOut)
+    let label = text("hé llo").request_layout(mut tree)?
+    let min = tree.compute_layout(label.layout_id, size<AvailableSpace>(.MinContent, .MinContent))?
+    assert min.size() == size(px(24.0), px(16.0))
+    let max = tree.compute_layout(label.layout_id, size<AvailableSpace>(.MaxContent, .MaxContent))?
+    assert max.size() == size(px(48.0), px(16.0))
+}
+
+test "fluent grid sizes descendants using grow and per-side refinements" {
+    let window = element_window()?
+    let root = div().grid().grid_cols(3).gap(3.0)
+        .child(div().items_center().justify_center().p(2.0).py(1.0).pr(4.0).pb(3.0).pl(5.0)
+            .m(3.0).mx(4.0).my(1.0).min_w(.Px(1.0)).min_h(.Px(1.0)).max_w(.Px(20.0)).max_h(.Px(30.0))
+            .flex_1().flex_grow().flex_shrink_0().bg(rgb(0x000001)))
+        .child(div().flex_row().items_end().justify_end().w_full().h(.Px(10.0)).bg(rgb(0x000002)))
+        .child(div().justify_between().h_full().bg(rgb(0x000003)))
+    let frame = window.render(move root)?
+    assert frame.commands.len() == 3
+    let .Quad { bounds: left, .. } = frame.commands[0] else { assert false; return }
+    assert left.origin() == point(px(4.0), px(1.0))
+    assert left.size() == size(px(20.0), px(30.0))
+    let .Quad { bounds: middle, .. } = frame.commands[1] else { assert false; return }
+    assert middle == element_rect(41.0, 0.0, 38.0, 10.0)
+    let .Quad { bounds: right, .. } = frame.commands[2] else { assert false; return }
+    assert right == element_rect(82.0, 0.0, 38.0, 80.0)
+}
