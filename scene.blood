@@ -61,6 +61,7 @@ pub struct PolychromeSprite {
     pub tile: AtlasTileId
     pub opacity: f32 = 1.0
     pub grayscale: bool = false
+    pub tint: Option<Rgba> = .None
 }
 
 @derive(Copy)
@@ -277,7 +278,7 @@ priv fn append_batch(mut batches: Vec<PrimitiveBatch>, primitive: ScenePrimitive
     }
 }
 
-pub fn Scene.finish(scene: Scene) -> Vec<PrimitiveBatch> {
+priv fn ordered_primitives(scene: Scene) -> Vec<(u64, u64)> {
     let order: Vec<(u64, u64)> = []
     for entry in scene.entries { order.push((entry.order, entry.sequence)) }
     order.sort_by { a, b =>
@@ -285,7 +286,30 @@ pub fn Scene.finish(scene: Scene) -> Vec<PrimitiveBatch> {
         let (b_order, b_sequence) = b
         if a_order != b_order { a_order.cmp(b_order) } else { a_sequence.cmp(b_sequence) }
     }
+    order
+}
+
+pub fn Scene.finish(scene: Scene) -> Vec<PrimitiveBatch> {
     let batches: Vec<PrimitiveBatch> = []
-    for (_, sequence) in order { append_batch(mut batches, scene.entries[sequence].primitive) }
+    for (_, sequence) in ordered_primitives(scene) { append_batch(mut batches, scene.entries[sequence].primitive) }
     batches
+}
+
+priv fn paint_scene_callback(mut scene: Scene, bounds: Bounds<Pixels>, callback: fn(Bounds<Pixels>, mut Scene) -> ()) {
+    let local = Scene.new()
+    let mask = scene.content_mask()
+    if mask is .Some(parent) { local.push_content_mask(parent.bounds) }
+    callback(bounds, mut local)
+    for (_, sequence) in ordered_primitives(local) {
+        let order = scene.next_draw_order()
+        let primitive = local.entries[sequence].primitive.clone()
+        match move primitive {
+            .Quad(item) => { item.order = order; scene.insert_quad(move item) }
+            .Shadow(item) => { item.order = order; scene.insert_shadow(move item) }
+            .Underline(item) => { item.order = order; scene.insert_underline(move item) }
+            .MonochromeSprite(item) => { item.order = order; scene.insert_monochrome_sprite(move item) }
+            .PolychromeSprite(item) => { item.order = order; scene.insert_polychrome_sprite(move item) }
+            .Path(item) => { item.order = order; scene.insert_path(move item) }
+        }
+    }
 }

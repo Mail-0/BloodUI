@@ -47,6 +47,8 @@ pub struct Window {
     priv frame_count: u64
     priv scene: Scene
     priv text_system: TextSystem
+    priv sprite_atlas: SpriteAtlas
+    priv deferred: DeferredQueue
     priv focus_map: FocusMap
     priv keymap: Keymap
     priv pending_keys: Vec<Keystroke>
@@ -67,6 +69,16 @@ pub fn Window.is_dirty(window: Window) -> bool { window.dirty }
 pub fn Window.frame_count(window: Window) -> u64 { window.frame_count }
 pub fn Window.scene(window: Window) -> view Scene { window.scene }
 pub fn Window.text_system(window: Window) -> view TextSystem { window.text_system }
+
+pub fn Window.register_sprite(mut window: Window, move source_key: str, asset: SpriteAsset) {
+    window.sprite_atlas.register(move source_key, asset)
+    window.invalidate()
+}
+
+pub fn Window.defer_paint(mut window: Window, priority: i64, bounds: Bounds<Pixels>, callback: fn(Bounds<Pixels>, mut Scene) -> ()) {
+    window.deferred.enqueue(priority, bounds, callback)
+    window.invalidate()
+}
 
 pub fn Window.set_text_system(mut window: Window, move system: TextSystem) {
     window.text_system = move system
@@ -105,6 +117,8 @@ pub fn Window.new(id: WindowId, options: WindowOptions) -> Window fails { Window
         frame_count: 0,
         scene: Scene.new(),
         text_system: TextSystem.new(),
+        sprite_atlas: SpriteAtlas.new(),
+        deferred: DeferredQueue.new(),
         focus_map: FocusMap.new(),
         keymap: Keymap.new(),
         pending_keys: [],
@@ -224,6 +238,10 @@ pub fn Window.set_mouse_focus(mut window: Window, move element: ElementId, handl
 
 pub fn Window.hovered_hitboxes(window: Window) -> view Vec<HitboxId> { window.hovered_hitboxes }
 
+pub fn Window.update_drag(window: Window, mut drag: DragDropState, position: Point<Pixels>) {
+    drag.update(position, window.hitboxes)
+}
+
 priv fn update_hovered(mut window: Window, position: Point<Pixels>) {
     let hovered: Vec<HitboxId> = []
     let i = window.hitboxes.len()
@@ -268,6 +286,8 @@ pub service PlatformHost {
     fn open(id: WindowId, options: WindowOptions) -> Window fails { WindowError }
     fn resize(mut window: Window, viewport: Size<Pixels>) -> bool fails { WindowError }
     fn refresh(mut window: Window) -> bool
+    fn write_clipboard(mut clipboard: Clipboard, move text: str)
+    fn read_clipboard(clipboard: Clipboard) -> Option<str>
 }
 
 pub layer HeadlessHost: PlatformHost {
@@ -282,4 +302,10 @@ pub layer HeadlessHost: PlatformHost {
     fn refresh(mut window: Window) -> bool {
         window.refresh()
     }
+
+    fn write_clipboard(mut clipboard: Clipboard, move text: str) {
+        clipboard.write_text(move text)
+    }
+
+    fn read_clipboard(clipboard: Clipboard) -> Option<str> { clipboard.read_text() }
 }

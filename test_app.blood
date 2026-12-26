@@ -2,11 +2,12 @@ namespace bloodui
 
 pub linear struct TestAppContext {
     pub app: App
+    pub clipboard: Clipboard
     priv windows: Vec<Window>
 }
 
 pub fn TestAppContext.new() -> TestAppContext {
-    TestAppContext { app: App.new(), windows: [] }
+    TestAppContext { app: App.new(), clipboard: Clipboard.new(), windows: [] }
 }
 
 pub fn TestAppContext.close(move cx: TestAppContext) {

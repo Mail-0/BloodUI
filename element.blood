@@ -30,7 +30,7 @@ pub enum PaintCommand {
     PopClip
 }
 
-pub enum AnyElement { Div(Div), Text(TextElement) }
+pub enum AnyElement { Div(Div), Text(TextElement), Canvas(Canvas), Img(Img), Svg(Svg), Anchored(Anchored) }
 
 pub trait IntoElement {
     fn into_element(move item: Self) -> AnyElement
@@ -53,6 +53,10 @@ impl Styled for AnyElement {
         match move item {
             .Div(div) => .Div(div.refine(move refinement))
             .Text(text) => .Text(text.refine(move refinement))
+            .Canvas(canvas) => .Canvas(canvas.refine(move refinement))
+            .Img(image) => .Img(image.refine(move refinement))
+            .Svg(svg) => .Svg(svg.refine(move refinement))
+            .Anchored(anchored) => .Anchored(anchored.refine(move refinement))
         }
     }
 }
@@ -142,6 +146,8 @@ pub struct ElementLayout {
     priv style: Style
     priv shaped_text: Option<ElementText>
     priv children: Vec<ElementLayout>
+    priv extra: Option<ExtraPaint> = .None
+    priv anchor: Option<AnchorPlacement> = .None
 }
 
 priv fn request_element(move element: AnyElement, mut tree: LayoutTree, system: TextSystem) -> ElementLayout fails { LayoutError } {
@@ -153,6 +159,18 @@ priv fn request_element(move element: AnyElement, mut tree: LayoutTree, system: 
             let (min, max) = text_intrinsic(shaped)
             let layout_id = tree.add_measured_leaf(style.layout.clone(), min, max)
             ElementLayout { layout_id, element_id, style, shaped_text: .Some(move shaped), children: [] }
+        }
+        .Canvas(canvas) => {
+            let Canvas { style, callback, .. } = move canvas
+            request_extra(move style, .Canvas(callback), mut tree)
+        }
+        .Img(image) => request_sprite(move image.sprite, false, mut tree)
+        .Svg(svg) => request_sprite(move svg.sprite, true, mut tree)
+        .Anchored(anchored) => {
+            let Anchored { placement, container } = move anchored
+            let requested = request_div(move container, mut tree, system)?
+            requested.anchor = .Some(placement)
+            requested
         }
     }
 }
@@ -169,6 +187,14 @@ priv struct PaintNode {
     priv text_color: Rgba
     priv opacity: f32
     priv children: Vec<PaintNode>
+    priv extra: Option<ExtraPaint>
+}
+
+@derive(Copy)
+priv struct PaintPlacement {
+    priv clip: Bounds<Pixels>
+    priv viewport: Bounds<Pixels>
+    priv translation: Point<Pixels>
 }
 
 pub struct Prepaint {
@@ -176,6 +202,7 @@ pub struct Prepaint {
     pub viewport: Bounds<Pixels>
     pub hitboxes: Vec<Hitbox>
     priv root: Option<PaintNode>
+    priv atlas: SpriteAtlas
 }
 
 pub struct PaintFrame {
@@ -203,12 +230,22 @@ priv fn pixel_edges(edges: Edges<f32>) -> Edges<Pixels> {
 }
 
 priv fn prepare_node(
-    move element: ElementLayout, tree: LayoutTree, clip: Bounds<Pixels>, inherited_color: Rgba,
+    move element: ElementLayout, tree: LayoutTree, placement: PaintPlacement, inherited_color: Rgba,
     inherited_opacity: f32, mut hitboxes: Vec<Hitbox>
 ) -> Option<PaintNode> fails { ElementError } {
     if element.style.layout.display == .None { return .None }
-    let .Some(bounds) = tree.bounds(element.layout_id) else { fail .NotLaidOut }
-    let ElementLayout { layout_id, element_id, style, shaped_text, children } = move element
+    let .Some(layout_bounds) = tree.bounds(element.layout_id) else { fail .NotLaidOut }
+    let ElementLayout { layout_id, element_id, style, shaped_text, children, extra, anchor } = move element
+    let origin = layout_bounds.origin()
+    let extent = layout_bounds.size()
+    let translation = placement.translation
+    let bounds = Bounds.new(point(px(origin.x.value + translation.x.value), px(origin.y.value + translation.y.value)), extent)
+    if anchor is .Some(anchor_at) {
+        bounds = anchor_bounds(anchor_at, extent, placement.viewport)
+        let anchored_origin = bounds.origin()
+        translation = point(px(anchored_origin.x.value - origin.x.value), px(anchored_origin.y.value - origin.y.value))
+    }
+    let clip = placement.clip
     if element_id.is_some() || style.cursor != .Default {
         if intersect_bounds(bounds, clip) is .Some(hit_bounds) {
             hitboxes.push(Hitbox {
@@ -226,19 +263,21 @@ priv fn prepare_node(
     let child_clip: Option<Bounds<Pixels>> = if style.layout.overflow == .Visible { .Some(clip) } else { intersect_bounds(clip, bounds.inset_edges(border)) }
     if child_clip is .Some(next_clip) {
         for child in move children {
-            let maybe_child = prepare_node(move child, tree, next_clip, text_color, opacity, mut hitboxes)?
+            let child_placement = PaintPlacement { clip: next_clip, viewport: placement.viewport, translation }
+            let maybe_child = prepare_node(move child, tree, child_placement, text_color, opacity, mut hitboxes)?
             if move maybe_child is .Some(node) { prepared.push(move node) }
         }
     }
     let paint_clip: Option<Bounds<Pixels>> = if style.layout.overflow == .Visible { .None } else { child_clip }
-    .Some(PaintNode { bounds, border, clip: paint_clip, style, shaped_text, text_color, opacity, children: prepared })
+    .Some(PaintNode { bounds, border, clip: paint_clip, style, shaped_text, text_color, opacity, children: prepared, extra })
 }
 
 pub fn ElementLayout.prepaint(move element: ElementLayout, tree: LayoutTree, window: Window) -> Prepaint fails { ElementError } {
     let viewport = Bounds.new(point(px(0.0), px(0.0)), window.viewport_size())
     let hitboxes: Vec<Hitbox> = []
-    let root = prepare_node(move element, tree, viewport, rgb(0x000000), 1.0, mut hitboxes)?
-    Prepaint { window_id: window.id(), viewport, hitboxes, root }
+    let placement = PaintPlacement { clip: viewport, viewport, translation: point(px(0.0), px(0.0)) }
+    let root = prepare_node(move element, tree, placement, rgb(0x000000), 1.0, mut hitboxes)?
+    Prepaint { window_id: window.id(), viewport, hitboxes, root, atlas: window.sprite_atlas.clone() }
 }
 
 priv fn paint_text(shaped: ElementText, origin: Point<Pixels>, color: Rgba, opacity: f32, mut scene: Scene) {
@@ -272,8 +311,8 @@ priv fn paint_text(shaped: ElementText, origin: Point<Pixels>, color: Rgba, opac
     }
 }
 
-priv fn paint_node(move node: PaintNode, mut commands: Vec<PaintCommand>, mut scene: Scene) {
-    let PaintNode { bounds, style, border, clip, shaped_text, text_color, opacity, children } = move node
+priv fn paint_node(move node: PaintNode, mut commands: Vec<PaintCommand>, mut scene: Scene, atlas: SpriteAtlas) {
+    let PaintNode { bounds, style, border, clip, shaped_text, text_color, opacity, children, extra } = move node
     for shadow in style.shadows {
         commands.push(.Shadow { bounds, shadow, radius: style.corner_radius, opacity })
         let origin = bounds.origin()
@@ -307,7 +346,10 @@ priv fn paint_node(move node: PaintNode, mut commands: Vec<PaintCommand>, mut sc
             paint_text(shaped, bounds.origin(), text_color, opacity, mut scene)
         }
     }
-    for child in move children { paint_node(move child, mut commands, mut scene) }
+    if extra is .Some(paint) && (style.layout.overflow == .Visible || clip.is_some()) {
+        paint_extra(paint, bounds, text_color, opacity, atlas, mut scene)
+    }
+    for child in move children { paint_node(move child, mut commands, mut scene, atlas) }
     if clip.is_some() {
         commands.push(.PopClip)
         let _ = scene.pop_content_mask()
@@ -320,11 +362,17 @@ pub fn Prepaint.paint(move prepared: Prepaint) -> PaintFrame {
 }
 
 pub fn Prepaint.paint_into(move prepared: Prepaint, mut scene: Scene) -> PaintFrame {
-    let Prepaint { window_id, viewport, hitboxes, root } = move prepared
+    let deferred = DeferredQueue.new()
+    paint_with_deferred(move prepared, mut scene, mut deferred)
+}
+
+priv fn paint_with_deferred(move prepared: Prepaint, mut scene: Scene, mut deferred: DeferredQueue) -> PaintFrame {
+    let Prepaint { window_id, viewport, hitboxes, root, atlas } = move prepared
     let commands: Vec<PaintCommand> = []
     scene.clear()
     scene.push_content_mask(viewport)
-    if move root is .Some(root) { paint_node(move root, mut commands, mut scene) }
+    if move root is .Some(root) { paint_node(move root, mut commands, mut scene, atlas) }
+    deferred.flush(mut scene)
     let _ = scene.pop_content_mask()
     PaintFrame { window_id, viewport, hitboxes, commands, batches: scene.finish() }
 }
@@ -335,7 +383,7 @@ pub fn Window.render<E: IntoElement>(mut window: Window, move element: E) -> Pai
     let viewport = window.viewport_size()
     let _ = tree.compute_layout(requested.layout_id, size<AvailableSpace>(.Definite(viewport.width.value), .Definite(viewport.height.value)))?
     let prepared = requested.prepaint(tree, window)?
-    let frame = prepared.paint_into(mut window.scene)
+    let frame = paint_with_deferred(move prepared, mut window.scene, mut window.deferred)
     update_hitboxes(mut window, frame.hitboxes)
     let _ = window.refresh()
     frame
