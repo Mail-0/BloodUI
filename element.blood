@@ -1009,13 +1009,53 @@ pub fn Ui.cached_hit(mut ui: Ui, move key: str, version: u64, move style: Style)
 
 impl IntoUi for Div {
     fn into_ui(move item: Self, mut ui: Ui) -> UiNode {
-        let Div { element_id, style, first_child, last_child, child_count, .. } = move item
+        let Div { element_id, style, contents, first_child, last_child, child_count } = move item
+        for child in move contents {
+            let cid = child.into_ui(mut ui).value
+            if first_child == LAYOUT_NONE {
+                first_child = cid
+            } else {
+                ui.tree.nodes[last_child.to_u64()].next_sibling = cid
+            }
+            last_child = cid
+            child_count += 1
+        }
         let Style { layout, background, text_color, border_color, corner_radius, shadows, opacity, cursor } = move style
         let display = layout.display
         let overflow = layout.overflow
         let layout_id = layout_add_node_linked(mut ui.tree, move layout, first_child, last_child, child_count)
         push_arena_node(mut ui.arena, display, overflow, cursor, background, text_color, border_color, corner_radius, opacity, ARENA_NONE, ARENA_NONE, move element_id, move shadows, .None, .None, [])
         UiNode { value: layout_id.value.to_u32() }
+    }
+}
+
+impl IntoUi for AnyElement {
+    fn into_ui(move item: Self, mut ui: Ui) -> UiNode {
+        match move item {
+            .Div(div) => div.into_ui(mut ui)
+            .Text(text) => text.into_ui(mut ui)
+            .Canvas(canvas) => canvas.into_ui(mut ui)
+            .Img(image) => image.into_ui(mut ui)
+            .Svg(svg) => svg.into_ui(mut ui)
+            .Anchored(anchored) => anchored.into_ui(mut ui)
+            .Cached(cached_el) => {
+                let CachedElement { key, version, style, has_outer_style, child } = move cached_el
+                if view_cache_lookup_prev(ui.view_cache, key, version) is .Some(entry) {
+                    let outer_style = if has_outer_style { style } else { Style { layout: entry.layout_style.clone() } }
+                    return ui.cached_hit(key, version, move outer_style)
+                }
+                for inner in move child {
+                    let inner_node = inner.into_ui(mut ui)
+                    if has_outer_style {
+                        let w = Div { element_id: .None, style, contents: [], first_child: inner_node.value, last_child: inner_node.value, child_count: 1 }.into_ui(mut ui)
+                        return ui.cached_miss(key, version, w)
+                    }
+                    return ui.cached_miss(key, version, inner_node)
+                }
+                let empty = Div { element_id: .None, style, contents: [], first_child: LAYOUT_NONE, last_child: LAYOUT_NONE, child_count: 0 }.into_ui(mut ui)
+                ui.cached_miss(key, version, empty)
+            }
+        }
     }
 }
 
