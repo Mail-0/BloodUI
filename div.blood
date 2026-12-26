@@ -28,6 +28,9 @@ pub fn Div.children(move div: Div, move children: Vec<AnyElement>) -> Div {
 
 pub fn Div.push<E: IntoUi>(move div: Div, move child: E, mut ui: Ui) -> Div {
     let cid = child.into_ui(mut ui).value
+    if cid.to_u64() >= ui.tree.nodes.len() || ui.tree.nodes[cid.to_u64()].parent != LAYOUT_NONE || ui.tree.nodes[cid.to_u64()].next_sibling != LAYOUT_NONE || cid == div.first_child || cid == div.last_child {
+        return div
+    }
     if div.first_child == LAYOUT_NONE {
         div.first_child = cid
     } else {
