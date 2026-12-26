@@ -187,3 +187,105 @@ test "measured flex leaves shrink to their automatic minimum unless scrollable" 
     let _ = tree.compute_layout(root, available(30.0, 16.0))?
     assert rect(tree, line).size().width == px(30.0)
 }
+
+priv fn build_incremental_sample(mut tree: LayoutTree, scroll_y: f32, leaf_w: f32, row0_h: f32) -> (LayoutId, LayoutId, LayoutId) fails { LayoutError } {
+    let c0 = tree.add_measured_leaf(LayoutStyle {}, size(leaf_w, 16.0), size(leaf_w, 16.0))
+    let r0 = tree.add_node(LayoutStyle { box_size: size<Length>(.Percent(1.0), .Px(row0_h)) }, [c0])?
+    let c1 = tree.add_measured_leaf(LayoutStyle {}, size(40.0, 16.0), size(40.0, 16.0))
+    let r1 = tree.add_node(LayoutStyle { box_size: size<Length>(.Percent(1.0), .Px(20.0)) }, [c1])?
+    let content = tree.add_node(LayoutStyle {
+        position: .Absolute, flex_direction: .Column,
+        box_size: size<Length>(.Percent(1.0), .Auto),
+        rare: [RareLayout { inset: Edges { top: .Px(-scroll_y), right: .Auto, bottom: .Auto, left: .Px(0.0) } }]
+    }, [r0, r1])?
+    let root = tree.add_node(LayoutStyle { box_size: size<Length>(.Percent(1.0), .Percent(1.0)) }, [content])?
+    (root, r0, r1)
+}
+
+test "incremental layout reuses unchanged and scrolled subtrees and invalidates on resize rem and content changes" {
+    let tree = LayoutTree.new()
+    let (root, r0, r1) = build_incremental_sample(mut tree, 0.0, 50.0, 20.0)?
+    let _ = tree.compute_layout(root, available(200.0, 100.0))?
+    assert tree.incremental_reused == 0
+    assert rect(tree, r0) == at(0.0, 0.0, 200.0, 20.0)
+    assert rect(tree, r1) == at(0.0, 20.0, 200.0, 20.0)
+
+    tree.clear()
+    let (root2, r0_2, r1_2) = build_incremental_sample(mut tree, 0.0, 50.0, 20.0)?
+    let _ = tree.compute_layout(root2, available(200.0, 100.0))?
+    assert tree.incremental_reused == 6
+    assert rect(tree, r0_2) == at(0.0, 0.0, 200.0, 20.0)
+    assert rect(tree, r1_2) == at(0.0, 20.0, 200.0, 20.0)
+
+    tree.clear()
+    let (root3, r0_3, r1_3) = build_incremental_sample(mut tree, 15.0, 50.0, 20.0)?
+    let _ = tree.compute_layout(root3, available(200.0, 100.0))?
+    assert tree.incremental_reused == 5
+    assert rect(tree, r0_3) == at(0.0, -15.0, 200.0, 20.0)
+    assert rect(tree, r1_3) == at(0.0, 5.0, 200.0, 20.0)
+
+    tree.clear()
+    let (root4, r0_4, r1_4) = build_incremental_sample(mut tree, 15.0, 50.0, 20.0)?
+    let _ = tree.compute_layout(root4, available(320.0, 100.0))?
+    assert tree.incremental_reused == 0
+    assert rect(tree, r0_4) == at(0.0, -15.0, 320.0, 20.0)
+    assert rect(tree, r1_4) == at(0.0, 5.0, 320.0, 20.0)
+
+    tree.clear()
+    let (root5, r0_5, r1_5) = build_incremental_sample(mut tree, 15.0, 50.0, 36.0)?
+    let _ = tree.compute_layout(root5, available(320.0, 100.0))?
+    assert rect(tree, r0_5) == at(0.0, -15.0, 320.0, 36.0)
+    assert rect(tree, r1_5) == at(0.0, 21.0, 320.0, 20.0)
+
+    tree.clear()
+    tree.rem_size = 24.0
+    let rem_leaf = tree.add_leaf(LayoutStyle { box_size: size<Length>(.Rems(2.0), .Rems(1.0)) })
+    let rem_root = tree.add_node(LayoutStyle { align_items: .Start }, [rem_leaf])?
+    let _ = tree.compute_layout(rem_root, available(320.0, 100.0))?
+    assert tree.incremental_reused == 0
+    assert rect(tree, rem_leaf) == at(0.0, 0.0, 48.0, 24.0)
+
+    tree.clear()
+    tree.rem_size = 16.0
+    let rem_leaf2 = tree.add_leaf(LayoutStyle { box_size: size<Length>(.Rems(2.0), .Rems(1.0)) })
+    let rem_root2 = tree.add_node(LayoutStyle { align_items: .Start }, [rem_leaf2])?
+    let _ = tree.compute_layout(rem_root2, available(320.0, 100.0))?
+    assert tree.incremental_reused == 0
+    assert rect(tree, rem_leaf2) == at(0.0, 0.0, 32.0, 16.0)
+}
+
+test "incremental layout invalidates on font size change child count change and window resize" {
+    let cx = TestAppContext.new()
+    defer cx.close()
+    let id = open_bench_window(mut cx, "incremental-invalidation")?
+    let label = SharedString.new("Incremental layout text")
+
+    cx.windows[id.value].begin_ui()
+    let r1 = div().size_full().items_start().push_text_sized(label, px(14.0), mut cx.windows[id.value].ui).into_ui(mut cx.windows[id.value].ui)
+    let _ = cx.windows[id.value].finish_ui(r1)?
+    let h14 = rect(cx.windows[id.value].ui.tree, LayoutId { value: 0 }).size().height.value
+
+    cx.windows[id.value].begin_ui()
+    let r2 = div().size_full().items_start().push_text_sized(label, px(14.0), mut cx.windows[id.value].ui).into_ui(mut cx.windows[id.value].ui)
+    let _ = cx.windows[id.value].finish_ui(r2)?
+    assert cx.windows[id.value].ui.tree.incremental_reused == 2
+
+    cx.windows[id.value].begin_ui()
+    let r3 = div().size_full().items_start().push_text_sized(label, px(28.0), mut cx.windows[id.value].ui).into_ui(mut cx.windows[id.value].ui)
+    let _ = cx.windows[id.value].finish_ui(r3)?
+    let h28 = rect(cx.windows[id.value].ui.tree, LayoutId { value: 0 }).size().height.value
+    assert cx.windows[id.value].ui.tree.incremental_reused == 0
+    assert h28 > h14
+
+    cx.windows[id.value].begin_ui()
+    let r4 = div().size_full().push_text_sized(label, px(28.0), mut cx.windows[id.value].ui).push_text_sized(label, px(28.0), mut cx.windows[id.value].ui).into_ui(mut cx.windows[id.value].ui)
+    let _ = cx.windows[id.value].finish_ui(r4)?
+    assert cx.windows[id.value].ui.tree.nodes.len() == 3
+
+    cx.windows[id.value].resize(size(px(900.0), px(500.0)))?
+    cx.windows[id.value].begin_ui()
+    let r5 = div().size_full().push_text_sized(label, px(28.0), mut cx.windows[id.value].ui).push_text_sized(label, px(28.0), mut cx.windows[id.value].ui).into_ui(mut cx.windows[id.value].ui)
+    let _ = cx.windows[id.value].finish_ui(r5)?
+    assert cx.windows[id.value].ui.tree.incremental_reused == 0
+    assert rect(cx.windows[id.value].ui.tree, LayoutId { value: r5.value.to_u64() }).size().width == px(900.0)
+}
