@@ -1042,7 +1042,17 @@ impl IntoUi for AnyElement {
                 let CachedElement { key, version, style, has_outer_style, child } = move cached_el
                 if view_cache_lookup_prev(ui.view_cache, key, version) is .Some(entry) {
                     let outer_style = if has_outer_style { style } else { Style { layout: entry.layout_style.clone() } }
-                    return ui.cached_hit(key, version, move outer_style)
+                    let Style { layout, background, text_color, border_color, corner_radius, shadows, opacity, cursor } = move outer_style
+                    let display = layout.display
+                    let overflow = layout.overflow
+                    let zero_edges = Edges { top: Length.Px(0.0), right: Length.Px(0.0), bottom: Length.Px(0.0), left: Length.Px(0.0) }
+                    layout.padding = zero_edges
+                    if !layout.rare.is_empty() { layout.rare[0].border = zero_edges }
+                    let es = entry.bounds.size()
+                    let intrinsic = size(es.width.value, es.height.value)
+                    let layout_id = ui.tree.add_measured_leaf(move layout, intrinsic, intrinsic)
+                    push_arena_node(mut ui.arena, display, overflow, cursor, background, text_color, border_color, corner_radius, opacity, ARENA_NONE, ARENA_NONE, .None, move shadows, .None, .None, [.Hit { key, version, entry, fallback: move child }])
+                    return UiNode { value: layout_id.value.to_u32() }
                 }
                 for inner in move child {
                     let inner_node = inner.into_ui(mut ui)
