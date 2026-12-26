@@ -1,0 +1,291 @@
+namespace bloodui
+
+@derive(Copy, Eq)
+pub struct ContentMask { pub bounds: Bounds<Pixels> }
+
+pub fn ContentMask.intersect(mask: ContentMask, other: ContentMask) -> Option<ContentMask> {
+    let .Some(bounds) = intersect_bounds(mask.bounds, other.bounds) else { return .None }
+    .Some(ContentMask { bounds })
+}
+
+@derive(Copy, Eq, Hash)
+pub struct AtlasTileId {
+    pub texture_id: u64
+    pub tile_id: u64
+}
+
+pub struct Quad {
+    pub order: u64 = 0
+    pub bounds: Bounds<Pixels>
+    pub content_mask: Option<ContentMask> = .None
+    pub background: Option<Rgba> = .None
+    pub border_color: Option<Rgba> = .None
+    pub border_widths: Edges<Pixels> = Edges { top: Pixels { value: 0.0 }, right: Pixels { value: 0.0 }, bottom: Pixels { value: 0.0 }, left: Pixels { value: 0.0 } }
+    pub corner_radii: Corners<Pixels> = Corners { top_left: Pixels { value: 0.0 }, top_right: Pixels { value: 0.0 }, bottom_right: Pixels { value: 0.0 }, bottom_left: Pixels { value: 0.0 } }
+    pub opacity: f32 = 1.0
+}
+
+pub struct Shadow {
+    pub order: u64 = 0
+    pub bounds: Bounds<Pixels>
+    pub content_mask: Option<ContentMask> = .None
+    pub color: Rgba
+    pub blur_radius: Pixels
+    pub corner_radius: Pixels
+    pub opacity: f32 = 1.0
+}
+
+pub struct Underline {
+    pub order: u64 = 0
+    pub bounds: Bounds<Pixels>
+    pub content_mask: Option<ContentMask> = .None
+    pub color: Rgba
+    pub thickness: Pixels
+    pub wavy: bool = false
+    pub opacity: f32 = 1.0
+}
+
+pub struct MonochromeSprite {
+    pub order: u64 = 0
+    pub bounds: Bounds<Pixels>
+    pub content_mask: Option<ContentMask> = .None
+    pub tile: AtlasTileId
+    pub color: Rgba
+    pub opacity: f32 = 1.0
+}
+
+pub struct PolychromeSprite {
+    pub order: u64 = 0
+    pub bounds: Bounds<Pixels>
+    pub content_mask: Option<ContentMask> = .None
+    pub tile: AtlasTileId
+    pub opacity: f32 = 1.0
+    pub grayscale: bool = false
+}
+
+@derive(Copy)
+pub struct PathVertex {
+    pub position: Point<Pixels>
+    pub uv: Point<f32>
+    pub color: Rgba
+}
+
+pub struct Path {
+    pub order: u64 = 0
+    pub bounds: Bounds<Pixels>
+    pub content_mask: Option<ContentMask> = .None
+    pub vertices: Vec<PathVertex>
+}
+
+pub enum PrimitiveBatch {
+    Quads(Vec<Quad>)
+    Shadows(Vec<Shadow>)
+    Underlines(Vec<Underline>)
+    MonochromeSprites { texture_id: u64, sprites: Vec<MonochromeSprite> }
+    PolychromeSprites { texture_id: u64, sprites: Vec<PolychromeSprite> }
+    Paths(Vec<Path>)
+}
+
+priv enum ScenePrimitive {
+    Quad(Quad)
+    Shadow(Shadow)
+    Underline(Underline)
+    MonochromeSprite(MonochromeSprite)
+    PolychromeSprite(PolychromeSprite)
+    Path(Path)
+}
+
+priv struct SceneEntry {
+    priv order: u64
+    priv sequence: u64
+    priv primitive: ScenePrimitive
+}
+
+pub struct Scene {
+    priv masks: Vec<ContentMask>
+    priv entries: Vec<SceneEntry>
+    priv order: u64
+}
+
+pub fn Scene.new() -> Scene { Scene { masks: [], entries: [], order: 0 } }
+
+pub fn Scene.clear(mut scene: Scene) {
+    scene.masks.clear()
+    scene.entries.clear()
+    scene.order = 0
+}
+
+pub fn Scene.push_content_mask(mut scene: Scene, bounds: Bounds<Pixels>) {
+    let current = ContentMask { bounds }
+    let effective = if scene.content_mask() is .Some(previous) {
+        previous.intersect(current) ?? ContentMask { bounds: Bounds.new(bounds.origin(), size(px(0.0), px(0.0))) }
+    } else { current }
+    scene.masks.push(effective)
+}
+
+pub fn Scene.pop_content_mask(mut scene: Scene) -> bool {
+    if scene.masks.is_empty() { return false }
+    scene.masks.truncate(scene.masks.len() - 1)
+    true
+}
+
+pub fn Scene.content_mask(scene: Scene) -> Option<ContentMask> {
+    if scene.masks.is_empty() { return .None }
+    .Some(scene.masks[scene.masks.len() - 1])
+}
+
+pub fn Scene.next_draw_order(mut scene: Scene) -> u64 {
+    let order = scene.order
+    if order < std.u64.MAX { scene.order += 1 }
+    order
+}
+
+priv fn clip_primitive(scene: Scene, bounds: Bounds<Pixels>, own: Option<ContentMask>) -> Option<Option<ContentMask>> {
+    if bounds.is_empty() { return .None }
+    let inherited = scene.content_mask()
+    let effective: Option<ContentMask> = match (inherited, own) {
+        (.Some(a), .Some(b)) => {
+            let .Some(joined) = a.intersect(b) else { return .None }
+            .Some(joined)
+        }
+        (.Some(a), .None) => .Some(a)
+        (.None, b) => b
+    }
+    if effective is .Some(clip) && !clip.bounds.intersects(bounds) { return .None }
+    .Some(effective)
+}
+
+priv fn insert_primitive(mut scene: Scene, order: u64, move primitive: ScenePrimitive) {
+    let sequence = scene.entries.len()
+    scene.entries.push(SceneEntry { order, sequence, primitive })
+    if order >= scene.order { scene.order = if order == std.u64.MAX { order } else { order + 1 } }
+}
+
+pub fn Scene.insert_quad(mut scene: Scene, move primitive: Quad) {
+    let .Some(mask) = clip_primitive(scene, primitive.bounds, primitive.content_mask) else { return }
+    primitive.content_mask = mask
+    let order = primitive.order
+    insert_primitive(mut scene, order, .Quad(move primitive))
+}
+
+pub fn Scene.insert_shadow(mut scene: Scene, move primitive: Shadow) {
+    let .Some(mask) = clip_primitive(scene, primitive.bounds, primitive.content_mask) else { return }
+    primitive.content_mask = mask
+    let order = primitive.order
+    insert_primitive(mut scene, order, .Shadow(move primitive))
+}
+
+pub fn Scene.insert_underline(mut scene: Scene, move primitive: Underline) {
+    let .Some(mask) = clip_primitive(scene, primitive.bounds, primitive.content_mask) else { return }
+    primitive.content_mask = mask
+    let order = primitive.order
+    insert_primitive(mut scene, order, .Underline(move primitive))
+}
+
+pub fn Scene.insert_monochrome_sprite(mut scene: Scene, move primitive: MonochromeSprite) {
+    let .Some(mask) = clip_primitive(scene, primitive.bounds, primitive.content_mask) else { return }
+    primitive.content_mask = mask
+    let order = primitive.order
+    insert_primitive(mut scene, order, .MonochromeSprite(move primitive))
+}
+
+pub fn Scene.insert_polychrome_sprite(mut scene: Scene, move primitive: PolychromeSprite) {
+    let .Some(mask) = clip_primitive(scene, primitive.bounds, primitive.content_mask) else { return }
+    primitive.content_mask = mask
+    let order = primitive.order
+    insert_primitive(mut scene, order, .PolychromeSprite(move primitive))
+}
+
+pub fn Scene.insert_path(mut scene: Scene, move primitive: Path) {
+    let .Some(mask) = clip_primitive(scene, primitive.bounds, primitive.content_mask) else { return }
+    primitive.content_mask = mask
+    let order = primitive.order
+    insert_primitive(mut scene, order, .Path(move primitive))
+}
+
+priv fn single_batch(primitive: ScenePrimitive) -> PrimitiveBatch {
+    match primitive {
+        .Quad(item) => .Quads([item.clone()])
+        .Shadow(item) => .Shadows([item.clone()])
+        .Underline(item) => .Underlines([item.clone()])
+        .MonochromeSprite(item) => .MonochromeSprites { texture_id: item.tile.texture_id, sprites: [item.clone()] }
+        .PolychromeSprite(item) => .PolychromeSprites { texture_id: item.tile.texture_id, sprites: [item.clone()] }
+        .Path(item) => .Paths([item.clone()])
+    }
+}
+
+priv fn append_batch(mut batches: Vec<PrimitiveBatch>, primitive: ScenePrimitive) {
+    let previous = batches.pop() catch { NotFound {} => {
+        batches.push(single_batch(primitive))
+        return
+    } }
+    match primitive {
+        .Quad(item) => {
+            match move previous {
+                .Quads(items) => {
+                    items.push(item.clone())
+                    batches.push(.Quads(items))
+                }
+                other => { batches.push(move other); batches.push(.Quads([item.clone()])) }
+            }
+        }
+        .Shadow(item) => {
+            match move previous {
+                .Shadows(items) => {
+                    items.push(item.clone())
+                    batches.push(.Shadows(items))
+                }
+                other => { batches.push(move other); batches.push(.Shadows([item.clone()])) }
+            }
+        }
+        .Underline(item) => {
+            match move previous {
+                .Underlines(items) => {
+                    items.push(item.clone())
+                    batches.push(.Underlines(items))
+                }
+                other => { batches.push(move other); batches.push(.Underlines([item.clone()])) }
+            }
+        }
+        .MonochromeSprite(item) => {
+            match move previous {
+                .MonochromeSprites { texture_id, sprites: items } if texture_id == item.tile.texture_id => {
+                    items.push(item.clone())
+                    batches.push(.MonochromeSprites { texture_id, sprites: items })
+                }
+                other => { batches.push(move other); batches.push(.MonochromeSprites { texture_id: item.tile.texture_id, sprites: [item.clone()] }) }
+            }
+        }
+        .PolychromeSprite(item) => {
+            match move previous {
+                .PolychromeSprites { texture_id, sprites: items } if texture_id == item.tile.texture_id => {
+                    items.push(item.clone())
+                    batches.push(.PolychromeSprites { texture_id, sprites: items })
+                }
+                other => { batches.push(move other); batches.push(.PolychromeSprites { texture_id: item.tile.texture_id, sprites: [item.clone()] }) }
+            }
+        }
+        .Path(item) => {
+            match move previous {
+                .Paths(items) => {
+                    items.push(item.clone())
+                    batches.push(.Paths(items))
+                }
+                other => { batches.push(move other); batches.push(.Paths([item.clone()])) }
+            }
+        }
+    }
+}
+
+pub fn Scene.finish(scene: Scene) -> Vec<PrimitiveBatch> {
+    let order: Vec<(u64, u64)> = []
+    for entry in scene.entries { order.push((entry.order, entry.sequence)) }
+    order.sort_by { a, b =>
+        let (a_order, a_sequence) = a
+        let (b_order, b_sequence) = b
+        if a_order != b_order { a_order.cmp(b_order) } else { a_sequence.cmp(b_sequence) }
+    }
+    let batches: Vec<PrimitiveBatch> = []
+    for (_, sequence) in order { append_batch(mut batches, scene.entries[sequence].primitive) }
+    batches
+}

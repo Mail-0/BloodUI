@@ -23,9 +23,17 @@ pub fn Div.children(move div: Div, move children: Vec<AnyElement>) -> Div {
     div
 }
 
-priv fn take_div(move div: Div) -> (Option<ElementId>, Style, Vec<AnyElement>) {
+priv fn request_div(move div: Div, mut tree: LayoutTree, system: TextSystem) -> ElementLayout fails { LayoutError } {
     let Div { element_id, style, contents } = move div
-    (element_id, style, contents)
+    let children: Vec<ElementLayout> = []
+    let ids: Vec<LayoutId> = []
+    for child in move contents {
+        let requested = request_element(move child, mut tree, system)?
+        ids.push(requested.layout_id)
+        children.push(move requested)
+    }
+    let layout_id = tree.add_node(style.layout.clone(), move ids)?
+    ElementLayout { layout_id, element_id, style, shaped_text: .None, children }
 }
 
 impl IntoElement for Div {

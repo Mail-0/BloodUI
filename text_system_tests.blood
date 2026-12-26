@@ -1,0 +1,56 @@
+namespace bloodui
+
+test "shaped line uses UTF-8 indices and measured caret positions" {
+    let system = TextSystem.new()
+    let runs: Vec<FontRun> = [FontRun { len: 1 }, FontRun { len: 3, font: Font { weight: .Bold }, underline: true }]
+    let line = system.shape_line("aéb", px(20.0), runs)
+    assert line.width == px(30.0)
+    assert line.ascent == px(15.0) && line.descent == px(5.0)
+    assert line.runs.len() == 2 && line.runs[1].underline
+    assert line.runs[1].font.weight == .Bold
+    assert line.x_for_index(1) == px(10.0)
+    assert line.x_for_index(2) == px(20.0)
+    assert line.x_for_index(4) == px(30.0)
+    assert line.index_for_x(px(-1.0)) == .Some(0)
+    assert line.index_for_x(px(24.0)) == .Some(3)
+    assert line.index_for_x(px(30.0)).is_none()
+    assert line.closest_index_for_x(px(15.0)) == 1
+    assert line.closest_index_for_x(px(16.0)) == 3
+    assert line.closest_index_for_x(px(23.0)) == 3
+    assert line.closest_index_for_x(px(26.0)) == 4
+}
+
+test "wrap prefers word boundaries and breaks long words without splitting UTF-8" {
+    let system = TextSystem.new()
+    let runs: Vec<FontRun> = []
+    let words = system.wrap_line("aa bb cc", px(16.0), runs, px(40.0))
+    assert words.wrap_boundaries == [6]
+    assert words.line_count() == 2
+    assert words.height(px(18.0)) == px(36.0)
+    let long = system.wrap_line("ééé", px(16.0), runs, px(12.0))
+    assert long.wrap_boundaries == [2, 4]
+    let narrow = system.wrap_line("éé", px(16.0), runs, px(0.0))
+    assert narrow.wrap_boundaries == [2]
+    let empty = system.wrap_line("", px(16.0), runs, px(0.0))
+    assert empty.line_count() == 1 && empty.line.runs.is_empty()
+    assert empty.line.x_for_index(0) == px(0.0)
+    assert empty.line.index_for_x(px(0.0)).is_none()
+    assert empty.line.closest_index_for_x(px(100.0)) == 0
+}
+
+priv fn test_shape(text: str, font_size: Pixels, runs: Vec<FontRun>) -> ShapedLine {
+    ShapedLine { text: text.clone(), font_size, width: px(runs.len().to_f32() * 42.0), ascent: px(9.0), descent: px(3.0), runs: [] }
+}
+
+test "text metrics can be configured and overridden by a shaping hook" {
+    let system = TextSystem.new()
+    system.metrics = TextMetrics { advance: 1.0, ascent: 0.6, descent: 0.4 }
+    let runs: Vec<FontRun> = [FontRun { len: 1 }]
+    let fallback = system.shape_line("x", px(20.0), runs)
+    assert fallback.width == px(20.0) && fallback.ascent == px(12.0)
+    system.set_shaper(.Some(test_shape))
+    let custom = system.shape_line("x", px(20.0), runs)
+    assert custom.width == px(42.0) && custom.ascent == px(9.0)
+    system.set_shaper(.None)
+    assert system.shape_line("x", px(20.0), runs).width == px(20.0)
+}

@@ -36,7 +36,11 @@ pub trait IntoElement {
     fn into_element(move item: Self) -> AnyElement
 
     fn request_layout(move item: Self, mut tree: LayoutTree) -> ElementLayout fails { LayoutError } {
-        request_element(IntoElement.into_element(move item), mut tree)?
+        request_element(IntoElement.into_element(move item), mut tree, TextSystem.new())?
+    }
+
+    fn request_layout_with_text_system(move item: Self, mut tree: LayoutTree, system: TextSystem) -> ElementLayout fails { LayoutError } {
+        request_element(IntoElement.into_element(move item), mut tree, system)?
     }
 }
 
@@ -57,12 +61,30 @@ pub struct TextElement {
     priv content: str
     priv element_id: Option<ElementId>
     priv style: Style
+    priv font: Font = Font {}
+    priv font_size: Pixels = Pixels { value: 16.0 }
+    priv underline: bool = false
 }
 
 pub fn text(move content: str) -> TextElement { TextElement { content, element_id: .None, style: Style {} } }
 
 pub fn TextElement.id(move text: TextElement, move id: ElementId) -> TextElement {
     text.element_id = .Some(move id)
+    text
+}
+
+pub fn TextElement.font(move text: TextElement, move font: Font) -> TextElement {
+    text.font = move font
+    text
+}
+
+pub fn TextElement.font_size(move text: TextElement, size: Pixels) -> TextElement {
+    text.font_size = size
+    text
+}
+
+pub fn TextElement.underline(move text: TextElement) -> TextElement {
+    text.underline = true
     text
 }
 
@@ -77,59 +99,60 @@ impl Styled for TextElement {
     }
 }
 
-priv fn text_intrinsic(content: str) -> (Size<f32>, Size<f32>) {
-    let widest: u64 = 0
-    let line: u64 = 0
-    let word: u64 = 0
-    let longest_word: u64 = 0
-    let lines: u64 = 1
-    for c in content.chars() {
-        if c == 10 {
-            widest = std.num.max(widest, line)
-            longest_word = std.num.max(longest_word, word)
-            line = 0
-            word = 0
-            lines += 1
-        } else if c == 32 || c == 9 {
-            longest_word = std.num.max(longest_word, word)
-            word = 0
-            line += if c == 9 { 4 } else { 1 }
-        } else {
-            line += 1
-            word += 1
+priv struct ElementText {
+    priv content: str
+    priv lines: Vec<ShapedLine>
+}
+
+priv fn shape_element_text(element: TextElement, system: TextSystem) -> ElementText {
+    let lines: Vec<ShapedLine> = []
+    if !element.content.is_empty() {
+        for line in element.content.split("\n") {
+            let runs: Vec<FontRun> = [FontRun { len: line.len(), font: element.font.clone(), underline: element.underline }]
+            lines.push(system.shape_line(line, element.font_size, runs))
         }
     }
-    let height = if content.is_empty() { 0.0 } else { lines.to_f32() * 16.0 }
-    (size(std.num.max(longest_word, word).to_f32() * 8.0, height), size(std.num.max(widest, line).to_f32() * 8.0, height))
+    ElementText { content: element.content.clone(), lines }
+}
+
+priv fn text_intrinsic(shaped: ElementText) -> (Size<f32>, Size<f32>) {
+    let widest: f32 = 0.0
+    let longest_word: f32 = 0.0
+    let height: f32 = 0.0
+    for line in shaped.lines {
+        widest = std.num.max(widest, line.width.value)
+        height += line.ascent.value + line.descent.value
+        let word_start: f32 = 0.0
+        for run in line.runs {
+            for glyph in run.glyphs {
+                if glyph.index < line.text.len() && text_break(line.text.byte(glyph.index)) {
+                    longest_word = std.num.max(longest_word, glyph.position.x.value - word_start)
+                    word_start = glyph.position.x.value + glyph.advance.value
+                }
+            }
+        }
+        longest_word = std.num.max(longest_word, line.width.value - word_start)
+    }
+    (size(longest_word, height), size(widest, height))
 }
 
 pub struct ElementLayout {
     pub layout_id: LayoutId
     priv element_id: Option<ElementId>
     priv style: Style
-    priv content: Option<str>
+    priv shaped_text: Option<ElementText>
     priv children: Vec<ElementLayout>
 }
 
-priv fn request_element(move element: AnyElement, mut tree: LayoutTree) -> ElementLayout fails { LayoutError } {
+priv fn request_element(move element: AnyElement, mut tree: LayoutTree, system: TextSystem) -> ElementLayout fails { LayoutError } {
     match move element {
-        .Div(div) => {
-            let (id, style, elements) = take_div(move div)
-            let children: Vec<ElementLayout> = []
-            let ids: Vec<LayoutId> = []
-            for child in move elements {
-                let requested = request_element(move child, mut tree)?
-                ids.push(requested.layout_id)
-                children.push(move requested)
-            }
-            let layout_id = tree.add_node(style.layout.clone(), move ids)?
-            ElementLayout { layout_id, element_id: id, style, content: .None, children }
-        }
+        .Div(div) => request_div(move div, mut tree, system)?
         .Text(text) => {
-            let TextElement { content, element_id, style } = move text
-            let (min, max) = text_intrinsic(content)
+            let shaped = shape_element_text(text, system)
+            let TextElement { element_id, style, .. } = move text
+            let (min, max) = text_intrinsic(shaped)
             let layout_id = tree.add_measured_leaf(style.layout.clone(), min, max)
-            ElementLayout { layout_id, element_id, style, content: .Some(move content), children: [] }
+            ElementLayout { layout_id, element_id, style, shaped_text: .Some(move shaped), children: [] }
         }
     }
 }
@@ -142,7 +165,7 @@ priv struct PaintNode {
     priv border: Edges<Pixels>
     priv clip: Option<Bounds<Pixels>>
     priv style: Style
-    priv content: Option<str>
+    priv shaped_text: Option<ElementText>
     priv text_color: Rgba
     priv opacity: f32
     priv children: Vec<PaintNode>
@@ -160,6 +183,7 @@ pub struct PaintFrame {
     pub viewport: Bounds<Pixels>
     pub hitboxes: Vec<Hitbox>
     pub commands: Vec<PaintCommand>
+    pub batches: Vec<PrimitiveBatch>
 }
 
 priv fn intersect_bounds(a: Bounds<Pixels>, b: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
@@ -184,7 +208,7 @@ priv fn prepare_node(
 ) -> Option<PaintNode> fails { ElementError } {
     if element.style.layout.display == .None { return .None }
     let .Some(bounds) = tree.bounds(element.layout_id) else { fail .NotLaidOut }
-    let ElementLayout { layout_id, element_id, style, content, children } = move element
+    let ElementLayout { layout_id, element_id, style, shaped_text, children } = move element
     if element_id.is_some() || style.cursor != .Default {
         if intersect_bounds(bounds, clip) is .Some(hit_bounds) {
             hitboxes.push(Hitbox {
@@ -207,7 +231,7 @@ priv fn prepare_node(
         }
     }
     let paint_clip: Option<Bounds<Pixels>> = if style.layout.overflow == .Visible { .None } else { child_clip }
-    .Some(PaintNode { bounds, border, clip: paint_clip, style, content, text_color, opacity, children: prepared })
+    .Some(PaintNode { bounds, border, clip: paint_clip, style, shaped_text, text_color, opacity, children: prepared })
 }
 
 pub fn ElementLayout.prepaint(move element: ElementLayout, tree: LayoutTree, window: Window) -> Prepaint fails { ElementError } {
@@ -217,38 +241,101 @@ pub fn ElementLayout.prepaint(move element: ElementLayout, tree: LayoutTree, win
     Prepaint { window_id: window.id(), viewport, hitboxes, root }
 }
 
-priv fn paint_node(move node: PaintNode, mut commands: Vec<PaintCommand>) {
-    let PaintNode { bounds, style, border, clip, content, text_color, opacity, children } = move node
+priv fn paint_text(shaped: ElementText, origin: Point<Pixels>, color: Rgba, opacity: f32, mut scene: Scene) {
+    let y = origin.y.value
+    for line in shaped.lines {
+        let height = line.ascent.value + line.descent.value
+        for run in line.runs {
+            let start: Option<f32> = .None
+            let end: f32 = 0.0
+            for glyph in run.glyphs {
+                let x = origin.x.value + glyph.position.x.value
+                if start.is_none() { start = .Some(x) }
+                end = x + glyph.advance.value
+                if glyph.index < line.text.len() && text_break(line.text.byte(glyph.index)) { continue }
+                let order = scene.next_draw_order()
+                scene.insert_monochrome_sprite(MonochromeSprite {
+                    order, bounds: Bounds.new(point(px(x), px(y + glyph.position.y.value)), size(glyph.advance, px(height))),
+                    tile: glyph.tile, color, opacity
+                })
+            }
+            if run.underline && start is .Some(x) {
+                let thickness = px(std.num.max(1.0, line.font_size.value / 16.0))
+                let order = scene.next_draw_order()
+                scene.insert_underline(Underline {
+                    order, bounds: Bounds.new(point(px(x), px(y + line.ascent.value)), size(px(end - x), thickness)),
+                    color, thickness, opacity
+                })
+            }
+        }
+        y += height
+    }
+}
+
+priv fn paint_node(move node: PaintNode, mut commands: Vec<PaintCommand>, mut scene: Scene) {
+    let PaintNode { bounds, style, border, clip, shaped_text, text_color, opacity, children } = move node
     for shadow in style.shadows {
         commands.push(.Shadow { bounds, shadow, radius: style.corner_radius, opacity })
+        let origin = bounds.origin()
+        let extent = bounds.size()
+        let spread = shadow.spread_radius.value
+        let order = scene.next_draw_order()
+        scene.insert_shadow(Shadow {
+            order,
+            bounds: Bounds.new(
+                point(px(origin.x.value + shadow.offset.x.value - spread), px(origin.y.value + shadow.offset.y.value - spread)),
+                size(px(extent.width.value + spread * 2.0), px(extent.height.value + spread * 2.0))
+            ),
+            color: shadow.color, blur_radius: shadow.blur_radius, corner_radius: style.corner_radius, opacity
+        })
     }
     if style.background.is_some() || style.border_color.is_some() {
         commands.push(.Quad { bounds, background: style.background, border_color: style.border_color, border, radius: style.corner_radius, opacity })
+        let order = scene.next_draw_order()
+        scene.insert_quad(Quad {
+            order, bounds, background: style.background, border_color: style.border_color,
+            border_widths: border, corner_radii: Corners.all(style.corner_radius), opacity
+        })
     }
-    if clip is .Some(bounds) { commands.push(.PushClip { bounds, radius: style.corner_radius }) }
-    if move content is .Some(value) {
-        if !value.is_empty() && (style.layout.overflow == .Visible || clip.is_some()) {
-            commands.push(.Text { bounds, content: move value, color: text_color, opacity })
+    if clip is .Some(bounds) {
+        commands.push(.PushClip { bounds, radius: style.corner_radius })
+        scene.push_content_mask(bounds)
+    }
+    if shaped_text is .Some(shaped) {
+        if !shaped.content.is_empty() && (style.layout.overflow == .Visible || clip.is_some()) {
+            commands.push(.Text { bounds, content: shaped.content.clone(), color: text_color, opacity })
+            paint_text(shaped, bounds.origin(), text_color, opacity, mut scene)
         }
     }
-    for child in move children { paint_node(move child, mut commands) }
-    if clip.is_some() { commands.push(.PopClip) }
+    for child in move children { paint_node(move child, mut commands, mut scene) }
+    if clip.is_some() {
+        commands.push(.PopClip)
+        let _ = scene.pop_content_mask()
+    }
 }
 
 pub fn Prepaint.paint(move prepared: Prepaint) -> PaintFrame {
+    let scene = Scene.new()
+    prepared.paint_into(mut scene)
+}
+
+pub fn Prepaint.paint_into(move prepared: Prepaint, mut scene: Scene) -> PaintFrame {
     let Prepaint { window_id, viewport, hitboxes, root } = move prepared
     let commands: Vec<PaintCommand> = []
-    if move root is .Some(root) { paint_node(move root, mut commands) }
-    PaintFrame { window_id, viewport, hitboxes, commands }
+    scene.clear()
+    scene.push_content_mask(viewport)
+    if move root is .Some(root) { paint_node(move root, mut commands, mut scene) }
+    let _ = scene.pop_content_mask()
+    PaintFrame { window_id, viewport, hitboxes, commands, batches: scene.finish() }
 }
 
 pub fn Window.render<E: IntoElement>(mut window: Window, move element: E) -> PaintFrame fails { LayoutError, ElementError } {
     let tree = LayoutTree.new()
-    let requested = element.request_layout(mut tree)?
+    let requested = element.request_layout_with_text_system(mut tree, window.text_system())?
     let viewport = window.viewport_size()
     let _ = tree.compute_layout(requested.layout_id, size<AvailableSpace>(.Definite(viewport.width.value), .Definite(viewport.height.value)))?
     let prepared = requested.prepaint(tree, window)?
-    let frame = prepared.paint()
+    let frame = prepared.paint_into(mut window.scene)
     let _ = window.refresh()
     frame
 }

@@ -45,6 +45,8 @@ pub struct Window {
     priv scale_factor: f32
     priv dirty: bool
     priv frame_count: u64
+    priv scene: Scene
+    priv text_system: TextSystem
 }
 
 pub fn Window.id(window: Window) -> WindowId { window.id }
@@ -54,6 +56,13 @@ pub fn Window.scale_factor(window: Window) -> f32 { window.scale_factor }
 pub fn Window.title(window: Window) -> view str { window.title }
 pub fn Window.is_dirty(window: Window) -> bool { window.dirty }
 pub fn Window.frame_count(window: Window) -> u64 { window.frame_count }
+pub fn Window.scene(window: Window) -> view Scene { window.scene }
+pub fn Window.text_system(window: Window) -> view TextSystem { window.text_system }
+
+pub fn Window.set_text_system(mut window: Window, move system: TextSystem) {
+    window.text_system = move system
+    window.invalidate()
+}
 
 pub fn Window.invalidate(mut window: Window) {
     window.dirty = true
@@ -85,6 +94,8 @@ pub fn Window.new(id: WindowId, options: WindowOptions) -> Window fails { Window
         scale_factor: options.scale_factor,
         dirty: true,
         frame_count: 0,
+        scene: Scene.new(),
+        text_system: TextSystem.new(),
     }
 }
 
