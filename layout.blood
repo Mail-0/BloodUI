@@ -177,6 +177,7 @@ pub struct LayoutTree {
     priv prev_valid: bool
     priv mutated_in_place: bool
     priv prev_rem_size: f32
+    priv cur_rem_size: f32
     pub incremental_reused: u64
     pub rem_size: f32
 }
@@ -185,7 +186,8 @@ pub fn LayoutTree.new() -> LayoutTree {
     LayoutTree {
         nodes: [], rare_layouts: [], grid_styles: [], measure_cache: [],
         prev_cache: [], cur_cache: [], scratch: LayoutScratch {},
-        cache_gen: 0, has_computed: false, prev_valid: false, mutated_in_place: false, prev_rem_size: 16.0, incremental_reused: 0, rem_size: 16.0
+        cache_gen: 0, has_computed: false, prev_valid: false, mutated_in_place: false,
+        prev_rem_size: 16.0, cur_rem_size: 16.0, incremental_reused: 0, rem_size: 16.0
     }
 }
 
@@ -195,7 +197,7 @@ pub fn LayoutTree.clear(mut tree: LayoutTree) {
         tree.prev_cache = std.mem.take(mut tree.cur_cache)
         tree.cur_cache = move old_prev
         tree.cur_cache.clear()
-        tree.prev_rem_size = tree.rem_size
+        tree.prev_rem_size = tree.cur_rem_size
         tree.prev_valid = true
     } else {
         tree.prev_valid = false
@@ -632,6 +634,7 @@ pub fn LayoutTree.compute_layout(mut tree: LayoutTree, root: LayoutId, available
             tree.nodes[i].has_computed = tree.cur_cache[i].has_computed
         }
         tree.has_computed = true
+        tree.cur_rem_size = tree.rem_size
         tree.incremental_reused = node_count
         return tree.nodes[root.value].computed
     }
@@ -639,6 +642,7 @@ pub fn LayoutTree.compute_layout(mut tree: LayoutTree, root: LayoutId, available
         for node in mut tree.nodes { node.has_computed = false }
     }
     tree.has_computed = true
+    tree.cur_rem_size = tree.rem_size
     tree.incremental_reused = 0
     tree.cache_gen += 1
     if tree.cache_gen == 0 {
