@@ -78,10 +78,19 @@ priv fn GlyphAtlasPage.allocate(mut page: GlyphAtlasPage, glyph: RasterizedGlyph
 pub const GLYPH_ATLAS_DEFAULT_SIZE: u32 = 1024
 pub const GLYPH_ATLAS_BASE_TEXTURE_ID: u64 = 100
 
+priv const GLYPH_FAST_CACHE_LIMIT: u64 = 256
+
+priv struct GlyphSizeCache {
+    priv font_id: u64
+    priv font_size_q: u32
+    priv tiles: Vec<Option<GlyphAtlasTile>>
+}
+
 pub struct GlyphAtlas {
     priv page_size: u32
     priv pages: Vec<GlyphAtlasPage>
     priv entries: Map<GlyphAtlasKey, GlyphAtlasTile>
+    priv fast_caches: Vec<GlyphSizeCache>
     priv next_tile_id: u64 = 1
     pub rasterized_count: u64 = 0
     pub cache_hits: u64 = 0
@@ -96,7 +105,8 @@ pub fn GlyphAtlas.with_page_size(page_size: u32) -> GlyphAtlas {
     GlyphAtlas {
         page_size: clamped,
         pages: [],
-        entries: Map.new()
+        entries: Map.new(),
+        fast_caches: []
     }
 }
 
@@ -114,9 +124,40 @@ pub fn GlyphAtlas.lookup(atlas: GlyphAtlas, key: GlyphAtlasKey) -> Option<GlyphA
 pub fn GlyphAtlas.clear(mut atlas: GlyphAtlas) {
     atlas.pages.clear()
     atlas.entries = Map.new()
+    atlas.fast_caches.clear()
     atlas.next_tile_id = 1
     atlas.rasterized_count = 0
     atlas.cache_hits = 0
+}
+
+pub fn GlyphAtlas.size_cache_index(mut atlas: GlyphAtlas, font_id: u64, font_size: f32) -> u64 {
+    let font_size_q = quantize_font_size(font_size)
+    for i in 0..atlas.fast_caches.len() {
+        if atlas.fast_caches[i].font_id == font_id && atlas.fast_caches[i].font_size_q == font_size_q {
+            return i
+        }
+    }
+    let idx = atlas.fast_caches.len()
+    atlas.fast_caches.push(GlyphSizeCache {
+        font_id,
+        font_size_q,
+        tiles: Vec.filled<Option<GlyphAtlasTile>>(GLYPH_FAST_CACHE_LIMIT, .None)
+    })
+    idx
+}
+
+pub fn GlyphAtlas.get_or_rasterize_cached(mut atlas: GlyphAtlas, cache_idx: u64, font_id: u64, face: FontFace, glyph_id: GlyphId, font_size: f32) -> GlyphAtlasTile {
+    let gid = glyph_id.value.to_u64()
+    if gid < GLYPH_FAST_CACHE_LIMIT {
+        if atlas.fast_caches[cache_idx].tiles[gid] is .Some(existing) {
+            atlas.cache_hits += 1
+            return existing
+        }
+        let tile = atlas.get_or_rasterize(font_id, face, glyph_id, font_size)
+        atlas.fast_caches[cache_idx].tiles[gid] = .Some(tile)
+        return tile
+    }
+    atlas.get_or_rasterize(font_id, face, glyph_id, font_size)
 }
 
 pub fn quantize_font_size(font_size: f32) -> u32 {

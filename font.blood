@@ -76,6 +76,8 @@ pub struct FontFace {
     priv cmap_segments: Vec<CmapSegment>
     priv cmap_groups: Vec<CmapGroup>
     priv kern_tables: Vec<KernSubtable>
+    priv ascii_glyph_ids: Vec<u32>
+    priv advance_widths: Vec<i32>
 }
 
 priv fn read_u16_be(data: Vec<u8>, off: u64) -> u16 {
@@ -232,7 +234,12 @@ pub fn FontFace.from_bytes(move data: Vec<u8>) -> FontFace fails { FontError } {
         parse_kern_tables(data, kern)
     } else { [] }
 
-    FontFace {
+    let advance_widths: Vec<i32> = Vec.with_capacity<i32>(num_hmetrics.to_u64())
+    for i in 0..num_hmetrics.to_u64() {
+        let off = hmtx.offset + i * 4
+        advance_widths.push(if off + 2 <= data.len() { read_u16_be(data, off).to_i32() } else { 0 })
+    }
+    let face = FontFace {
         data,
         units_per_em,
         ascent,
@@ -248,9 +255,19 @@ pub fn FontFace.from_bytes(move data: Vec<u8>) -> FontFace fails { FontError } {
         cmap_format: chosen_format,
         cmap_segments,
         cmap_groups,
-        kern_tables
+        kern_tables,
+        ascii_glyph_ids: [],
+        advance_widths
     }
+    let ascii: Vec<u32> = Vec.with_capacity<u32>(128)
+    for cp in 0u32..128u32 {
+        ascii.push(face.lookup_cmap_slow(cp).value)
+    }
+    face.ascii_glyph_ids = move ascii
+    face
 }
+
+pub fn FontFace.has_kerning(face: FontFace) -> bool { !face.kern_tables.is_empty() }
 
 pub fn FontFace.from_file(path: str) -> FontFace needs { std.sys.Fs } fails { FontError } {
     let bytes = std.sys.Fs.read(path) catch { _ => fail .IoFailed }
@@ -258,6 +275,13 @@ pub fn FontFace.from_file(path: str) -> FontFace needs { std.sys.Fs } fails { Fo
 }
 
 pub fn FontFace.glyph_id(face: FontFace, codepoint: u32) -> GlyphId {
+    if codepoint < 128 && face.ascii_glyph_ids.len() == 128 {
+        return GlyphId { value: face.ascii_glyph_ids[codepoint.to_u64()] }
+    }
+    face.lookup_cmap_slow(codepoint)
+}
+
+priv fn FontFace.lookup_cmap_slow(face: FontFace, codepoint: u32) -> GlyphId {
     if face.cmap_format == 12 {
         let lo: u64 = 0
         let hi = face.cmap_groups.len()
@@ -301,12 +325,9 @@ pub fn FontFace.glyph_id(face: FontFace, codepoint: u32) -> GlyphId {
 }
 
 pub fn FontFace.advance_width(face: FontFace, glyph: GlyphId) -> i32 {
+    if face.advance_widths.is_empty() { return 0 }
     let idx = glyph.value.to_u64()
-    let nhm = face.num_hmetrics.to_u64()
-    let entry = if idx < nhm { idx } else { nhm - 1 }
-    let off = face.hmtx_offset + entry * 4
-    if off + 2 > face.data.len() { return 0 }
-    read_u16_be(face.data, off).to_i32()
+    if idx < face.advance_widths.len() { face.advance_widths[idx] } else { face.advance_widths[face.advance_widths.len() - 1] }
 }
 
 pub fn FontFace.left_side_bearing(face: FontFace, glyph: GlyphId) -> i32 {

@@ -112,9 +112,14 @@ priv struct ElementText {
 priv fn shape_element_text(element: TextElement, mut system: TextSystem) -> ElementText {
     let lines: Vec<ShapedLine> = []
     if !element.content.is_empty() {
-        for line in element.content.split("\n") {
-            let runs: Vec<FontRun> = [FontRun { len: line.len(), font: element.font.clone(), underline: element.underline }]
-            lines.push(system.shape_line(line, element.font_size, runs))
+        if !element.content.contains("\n") {
+            let runs: Vec<FontRun> = [FontRun { len: element.content.len(), font: element.font.clone(), underline: element.underline }]
+            lines.push(system.shape_line(element.content, element.font_size, runs))
+        } else {
+            for line in element.content.split("\n") {
+                let runs: Vec<FontRun> = [FontRun { len: line.len(), font: element.font.clone(), underline: element.underline }]
+                lines.push(system.shape_line(line, element.font_size, runs))
+            }
         }
     }
     ElementText { content: element.content.clone(), lines }
@@ -306,12 +311,13 @@ priv fn paint_text(shaped: ElementText, origin: Point<Pixels>, color: Rgba, opac
                 if start.is_none() { start = .Some(x) }
                 end = x + glyph.advance.value
                 if scene.native_text || (glyph.index < line.text.len() && text_break(line.text.byte(glyph.index))) { continue }
-                let sprite_bounds = if glyph.bitmap_size is .Some(bsize) {
-                    if bsize.width.value <= 0.0 || bsize.height.value <= 0.0 { continue }
+                let sprite_bounds = if glyph.bitmap_size.width.value > 0.0 && glyph.bitmap_size.height.value > 0.0 {
                     Bounds.new(
                         point(px(x + glyph.bitmap_offset.x.value), px(y + line.ascent.value + glyph.bitmap_offset.y.value)),
-                        bsize
+                        glyph.bitmap_size
                     )
+                } else if glyph.tile.tile_id == 0 {
+                    continue
                 } else {
                     Bounds.new(point(px(x), px(y + glyph.position.y.value)), size(glyph.advance, px(height)))
                 }
