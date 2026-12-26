@@ -167,12 +167,14 @@ pub fn open_bench_window(mut cx: TestAppContext, move title: str) -> WindowId fa
     id
 }
 
-pub fn DashboardBench.open(row_count: u64) -> DashboardBench fails { AppError, WindowError } {
+pub fn DashboardBench.open(row_count: u64) -> DashboardBench fails { AppError, WindowError, LayoutError, ElementError } {
     let cx = TestAppContext.new()
     errdefer cx.close()
     let id = open_bench_window(mut cx, "BloodUI dashboard_table")?
     let table = DashboardTable.new(row_count, size(px(BENCH_VIEWPORT_WIDTH), px(BENCH_VIEWPORT_HEIGHT)))
     let entity = DashboardTable.mount(mut cx.app, mut cx.windows[id.value], move table)?
+    let view = cx.app.read(entity) { table => table.view() }?
+    let _ = cx.render_window(id, move view)?
     DashboardBench { cx: move cx, id, table: entity }
 }
 
