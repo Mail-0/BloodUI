@@ -1,16 +1,14 @@
 namespace bloodui
 
-@derive(Copy, Eq)
-pub enum DashboardStatus { Active, Pending, Paused, Failed }
-
 pub struct DashboardRow {
     pub id: u64
-    pub name: str
-    pub email: str
-    pub status: DashboardStatus
-    pub progress: f32
+    pub number: str
+    pub customer: str
+    pub initials: str
+    pub status: str
     pub amount: str
-    pub updated: str
+    pub progress: f32
+    pub avatar: u32
 }
 
 pub struct DashboardTable {
@@ -21,35 +19,39 @@ pub struct DashboardTable {
     pub viewport: Size<Pixels>
 }
 
-pub const DASHBOARD_ROW_HEIGHT: f32 = 36.0
+pub const DASHBOARD_ROW_HEIGHT: f32 = 44.0
 pub const DASHBOARD_HEADER_HEIGHT: f32 = 40.0
-pub const DASHBOARD_ELEMENTS_PER_ROW: u64 = 13
+pub const DASHBOARD_ELEMENTS_PER_ROW: u64 = 15
 
-priv fn dashboard_status(index: u64) -> DashboardStatus {
-    match index % 4 {
-        0 => .Active
-        1 => .Pending
-        2 => .Paused
-        _ => .Failed
+priv fn dashboard_pick(k: u64, a: str, b: str, c: str, d: str) -> str {
+    match k % 4 {
+        0 => a.clone()
+        1 => b.clone()
+        2 => c.clone()
+        _ => d.clone()
     }
 }
 
 pub fn DashboardTable.new(row_count: u64, viewport: Size<Pixels>) -> DashboardTable {
     let rows: Vec<DashboardRow> = Vec.with_capacity<DashboardRow>(row_count)
     for i in 0..row_count {
-        let cents = (i * 7919) % 100000
+        let cents = i % 100
         rows.push(DashboardRow {
-            id: i, name: "Customer ${i + 1}", email: "customer${i + 1}@example.com", status: dashboard_status(i),
-            progress: ((i * 37) % 101).to_f32() / 100.0, amount: "$${cents / 100}.${cents % 100}",
-            updated: "${(i % 28) + 1} Dec 2026"
+            id: i, number: "#${10000 + i}",
+            customer: dashboard_pick(i, "Ada Lovelace", "Grace Hopper", "Alan Turing", "Edsger Dijkstra"),
+            initials: dashboard_pick(i, "AL", "GH", "AT", "ED"),
+            status: dashboard_pick(i, "Paid", "Pending", "Refunded", "Shipped"),
+            amount: if cents < 10 { "$${20 + i * 7 % 900}.0$cents" } else { "$${20 + i * 7 % 900}.$cents" },
+            progress: (i * 13 % 100).to_f32() / 100.0,
+            avatar: match i % 4 { 0 => 0x6366F1u32, 1 => 0xF59E0Bu32, 2 => 0x10B981u32, _ => 0xEF4444u32 }
         })
     }
     DashboardTable { rows, viewport }
 }
 
 pub fn DashboardTable.max_scroll(table: DashboardTable) -> f32 {
-    let content = table.rows.len().to_f32() * DASHBOARD_ROW_HEIGHT
-    std.num.max(content - (table.viewport.height.value - DASHBOARD_HEADER_HEIGHT), 0.0)
+    let content = DASHBOARD_HEADER_HEIGHT + table.rows.len().to_f32() * DASHBOARD_ROW_HEIGHT
+    std.num.max(content - table.viewport.height.value, 0.0)
 }
 
 pub fn DashboardTable.scroll_by(mut table: DashboardTable, dy: f32) -> bool {
@@ -60,65 +62,46 @@ pub fn DashboardTable.scroll_by(mut table: DashboardTable, dy: f32) -> bool {
 }
 
 pub fn DashboardTable.row_at(table: DashboardTable, position: Point<Pixels>) -> Option<u64> {
-    let y = position.y.value - DASHBOARD_HEADER_HEIGHT
+    let y = position.y.value + table.scroll_y - DASHBOARD_HEADER_HEIGHT
     if y < 0.0 || position.y.value >= table.viewport.height.value { return .None }
-    let index = ((y + table.scroll_y) / DASHBOARD_ROW_HEIGHT).to_u64()
+    let index = (y / DASHBOARD_ROW_HEIGHT).to_u64()
     if index < table.rows.len() { .Some(index) } else { .None }
 }
 
 pub fn DashboardTable.row_center(table: DashboardTable, index: u64) -> Point<Pixels> {
-    point(px(320.0), px(DASHBOARD_HEADER_HEIGHT + index.to_f32() * DASHBOARD_ROW_HEIGHT - table.scroll_y + DASHBOARD_ROW_HEIGHT / 2.0))
+    point(px(400.0), px(DASHBOARD_HEADER_HEIGHT + index.to_f32() * DASHBOARD_ROW_HEIGHT - table.scroll_y + DASHBOARD_ROW_HEIGHT / 2.0))
 }
 
-priv fn dashboard_status_style(status: DashboardStatus) -> (Rgba, str) {
-    match status {
-        .Active => (rgb(0x1F6F4A), "Active")
-        .Pending => (rgb(0x7A5B12), "Pending")
-        .Paused => (rgb(0x3D4A63), "Paused")
-        .Failed => (rgb(0x7A2330), "Failed")
-    }
-}
-
-priv fn dashboard_header_cell(move label: str, width: f32) -> TextElement {
-    text(move label).w(.Px(width)).font_size(px(12.0))
-}
-
-priv fn dashboard_header() -> Div {
-    div().w_full().h(.Px(DASHBOARD_HEADER_HEIGHT)).flex_shrink_0().items_center().gap(12.0).px(12.0).bg(rgb(0x0F1728))
-        .child(dashboard_header_cell("", 24.0)).child(dashboard_header_cell("Customer", 220.0))
-        .child(dashboard_header_cell("Status", 84.0)).child(dashboard_header_cell("Progress", 160.0))
-        .child(dashboard_header_cell("Amount", 90.0)).child(text("Updated").flex_1().font_size(px(12.0)))
-        .child(dashboard_header_cell("", 48.0))
+priv fn dashboard_columns(height: f32) -> Div {
+    div().flex_row().items_center().flex_shrink_0().w_full().h(.Px(height)).px(16.0).overflow_hidden()
 }
 
 priv fn dashboard_row(row: DashboardRow, hovered: bool, selected: bool) -> Div {
     let id = row.id
-    let fill = if selected { rgb(0x2B4A7A) } else if hovered { rgb(0x22314D) } else if id % 2 == 0 { rgb(0x151F34) } else { rgb(0x18243B) }
-    let (pill, label) = dashboard_status_style(row.status)
-    div().id(ElementId.new("dashboard.row.$id")).w_full().h(.Px(DASHBOARD_ROW_HEIGHT)).flex_shrink_0().items_center()
-        .gap(12.0).px(12.0).bg(fill).cursor(.Pointer)
-        .child(Img.new("dashboard.avatar", size(px(24.0), px(24.0))).rounded(12.0))
-        .child(div().flex_col().w(.Px(220.0)).child(text(row.name.clone()))
-            .child(text(row.email.clone()).font_size(px(11.0)).text_color(rgb(0x8A9BB8))))
-        .child(div().w(.Px(84.0)).h(.Px(20.0)).px(8.0).items_center().rounded(10.0).bg(pill).child(text(label).font_size(px(11.0))))
-        .child(div().w(.Px(160.0)).h(.Px(6.0)).rounded(3.0).bg(rgb(0x2A3550))
-            .child(div().h_full().w(.Percent(row.progress)).rounded(3.0).bg(rgb(0x4C8DFF))))
-        .child(text(row.amount.clone()).w(.Px(90.0)))
-        .child(text(row.updated.clone()).flex_1())
-        .child(div().id(ElementId.new("dashboard.open.$id")).w(.Px(48.0)).h(.Px(24.0)).justify_center().items_center().rounded(4.0)
-            .bg(rgb(0x344F83)).cursor(.Pointer).child(text("Open")))
+    let fill = if hovered || selected { rgb(0xF5F5FF) } else { rgb(0xFFFFFF) }
+    dashboard_columns(DASHBOARD_ROW_HEIGHT).id(ElementId.new("dashboard.row.$id")).border_color(rgb(0xEEEEEE)).bg(fill)
+        .child(div().w(.Px(120.0)).text_color(rgb(0x777777)).child(text(row.number.clone())))
+        .child(div().flex_row().items_center().gap(10.0).w(.Px(260.0))
+            .child(div().flex_shrink_0().items_center().justify_center().w(.Px(28.0)).h(.Px(28.0)).rounded(14.0).bg(rgb(row.avatar))
+                .text_color(rgb(0xFFFFFF)).child(text(row.initials.clone()).font_size(px(11.0))))
+            .child(text(row.customer.clone())))
+        .child(div().w(.Px(140.0)).child(div().h(.Px(22.0)).px(10.0).rounded(11.0).bg(rgb(0xE0F2FE)).text_color(rgb(0x0369A1))
+            .child(text(row.status.clone()).font_size(px(12.0)))))
+        .child(div().w(.Px(200.0)).child(div().w(.Px(160.0)).h(.Px(6.0)).rounded(3.0).bg(rgb(0xE5E7EB))
+            .child(div().h_full().w(.Px(160.0 * row.progress)).rounded(3.0).bg(rgb(0x6366F1)))))
+        .child(div().flex_1().justify_end().child(text(row.amount.clone())))
 }
 
 pub fn DashboardTable.view(table: DashboardTable) -> Div {
-    let body = div().absolute().top(.Px(-table.scroll_y)).left(.Px(0.0)).w_full().flex_col()
+    let content = div().absolute().top(.Px(-table.scroll_y)).left(.Px(0.0)).w_full().flex_col()
+        .child(dashboard_columns(DASHBOARD_HEADER_HEIGHT).bg(rgb(0xF1F5F9)).child(text("Order  Customer  Status  Progress  Amount")))
     for row in table.rows {
         let hovered = table.hovered is .Some(h) && h == row.id
         let selected = table.selected is .Some(s) && s == row.id
-        body = body.child(dashboard_row(row, hovered, selected))
+        content = content.child(dashboard_row(row, hovered, selected))
     }
-    div().size_full().flex_col().bg(rgb(0x111A2C)).text_color(rgb(0xE6ECF8))
-        .child(dashboard_header())
-        .child(div().id(ElementId.new("dashboard.body")).flex_1().w_full().relative().overflow_hidden().child(move body))
+    div().id(ElementId.new("dashboard.scroll")).size_full().relative().overflow_hidden().bg(rgb(0xF8FAFC)).text_color(rgb(0x111827))
+        .child(move content)
 }
 
 priv struct DashboardBinding { priv table: Entity<DashboardTable> }
@@ -140,7 +123,6 @@ priv fn dashboard_click(mut app: App, event: MouseDispatch) -> bool {
 
 pub fn DashboardTable.mount(mut app: App, mut window: Window, move table: DashboardTable) -> Entity<DashboardTable> fails { AppError } {
     for row in table.rows { window.on_mouse(ElementId.new("dashboard.row.${row.id}"), dashboard_click) }
-    window.register_sprite("dashboard.avatar", SpriteAsset { tile: AtlasTileId { texture_id: 1, tile_id: 0 }, intrinsic_size: size(px(24.0), px(24.0)) })
     let entity = app.new_entity(move table)?
     app.set_global(DashboardBinding { table: entity })?
     entity
@@ -208,11 +190,12 @@ priv fn dashboard_click_target(app: App, entity: Entity<DashboardTable>, tick: u
 }
 
 priv fn dashboard_step(mut cx: TestAppContext, id: WindowId, entity: Entity<DashboardTable>, tick: u64, scenario: DashboardScenario) -> BenchFrame fails { AppError, WindowError, LayoutError, ElementError } {
-    let position = point(px(320.0), px(DASHBOARD_HEADER_HEIGHT + (tick % dashboard_visible_rows()).to_f32() * DASHBOARD_ROW_HEIGHT + DASHBOARD_ROW_HEIGHT / 2.0))
-    let delta = point(px(0.0), px(DASHBOARD_ROW_HEIGHT * 3.0))
+    let step = tick + 1
+    let position = point(px(400.0), px(DASHBOARD_HEADER_HEIGHT + (2 + step % 2).to_f32() * DASHBOARD_ROW_HEIGHT + 22.0))
+    let delta = point(px(0.0), px(if (step / 4) % 2 == 0 { 10.0 } else { -10.0 }))
     match scenario {
         .Hover => { let _ = cx.simulate_mouse_move(id, position)? }
-        .Scroll => { let _ = cx.simulate_scroll(id, ScrollWheelEvent { position, delta })? }
+        .Scroll => { let _ = cx.simulate_scroll(id, ScrollWheelEvent { position: point(px(400.0), px(400.0)), delta })? }
         .Click => {
             let target = dashboard_click_target(cx.app, entity, tick)?
             let _ = cx.simulate_click(id, target)?

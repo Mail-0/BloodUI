@@ -42,7 +42,7 @@ blood bench
 
 `blood bench` runs CPU-side frame benchmarks modeled on GPUI's `dashboard_table` and `realistic_ui` suites ([zed#67868](https://github.com/zed-industries/zed/pull/67868)):
 
-- `bench_dashboard_table_{30,300,3000}_{refresh,hover,scroll}` and `bench_dashboard_table_3000_click` render a non-virtualized 1280x800 table with avatars, status pills, progress bars, and Open buttons.
+- `bench_dashboard_table_{30,300,3000}_{refresh,hover,scroll}` and `bench_dashboard_table_3000_click` mirror GPUI's non-virtualized 1280x800 table row for row (order number, initials avatar, customer, status pill, progress bar, amount) and its hover and scroll inputs.
 - `bench_realistic_ui_*` covers full refresh, cursor blink, typing with a completion menu, editor scroll, project panel navigation, agent streaming, hover, window resize, and font zoom on a workspace with a title bar, project panel, split editors, agent panel, and status bar.
 - `bench_dashboard_table_3000_compile_frame` isolates `compile_frame`, and `bench_uniform_list_1m_scroll` scrolls a 1,000,000-row `UniformList`.
 
