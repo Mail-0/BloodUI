@@ -404,7 +404,7 @@ priv fn layout_add_node_slice(mut tree: LayoutTree, move style: LayoutStyle, src
         tree.nodes[child.value].next_sibling = LAYOUT_NONE
         if first == LAYOUT_NONE { first = c_u32 } else { tree.nodes[last.to_u64()].next_sibling = c_u32 }
         last = c_u32
-        ch = lmix(ch, tree.nodes[child.value].full_hash)
+        ch = lmix(lmix(ch, c_u32.to_u64()), tree.nodes[child.value].full_hash)
         let cs = tree.nodes[child.value].subtree_start
         if cs == LAYOUT_NONE { contiguous = false } else {
             if cs < min_s { min_s = cs }
@@ -433,7 +433,7 @@ priv fn layout_add_node_trusted(mut tree: LayoutTree, move style: LayoutStyle, s
         tree.nodes[child.value].next_sibling = LAYOUT_NONE
         if first == LAYOUT_NONE { first = c_u32 } else { tree.nodes[last.to_u64()].next_sibling = c_u32 }
         last = c_u32
-        ch = lmix(ch, tree.nodes[child.value].full_hash)
+        ch = lmix(lmix(ch, c_u32.to_u64()), tree.nodes[child.value].full_hash)
         let cs = tree.nodes[child.value].subtree_start
         if cs == LAYOUT_NONE || c_u32 >= id_u32 { contiguous = false } else {
             if cs < min_s { min_s = cs }
@@ -457,7 +457,7 @@ priv fn layout_add_node_linked(mut tree: LayoutTree, move style: LayoutStyle, fi
     while cur != LAYOUT_NONE {
         let cu = cur.to_u64()
         tree.nodes[cu].parent = id_u32
-        ch = lmix(ch, tree.nodes[cu].full_hash)
+        ch = lmix(lmix(ch, cur.to_u64()), tree.nodes[cu].full_hash)
         let cs = tree.nodes[cu].subtree_start
         if cs == LAYOUT_NONE || cur >= id_u32 { contiguous = false } else {
             if cs < min_s { min_s = cs }
