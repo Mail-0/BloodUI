@@ -23,14 +23,7 @@ pub const DASHBOARD_ROW_HEIGHT: f32 = 44.0
 pub const DASHBOARD_HEADER_HEIGHT: f32 = 40.0
 pub const DASHBOARD_ELEMENTS_PER_ROW: u64 = 15
 
-priv fn dashboard_pick(k: u64, a: str, b: str, c: str, d: str) -> str {
-    match k % 4 {
-        0 => a.clone()
-        1 => b.clone()
-        2 => c.clone()
-        _ => d.clone()
-    }
-}
+priv fn dashboard_pick(k: u64, options: Vec<str>) -> str { options[k % options.len()].clone() }
 
 pub fn DashboardTable.new(row_count: u64, viewport: Size<Pixels>) -> DashboardTable {
     let rows: Vec<DashboardRow> = Vec.with_capacity<DashboardRow>(row_count)
@@ -38,9 +31,9 @@ pub fn DashboardTable.new(row_count: u64, viewport: Size<Pixels>) -> DashboardTa
         let cents = i % 100
         rows.push(DashboardRow {
             id: i, number: "#${10000 + i}",
-            customer: dashboard_pick(i, "Ada Lovelace", "Grace Hopper", "Alan Turing", "Edsger Dijkstra"),
-            initials: dashboard_pick(i, "AL", "GH", "AT", "ED"),
-            status: dashboard_pick(i, "Paid", "Pending", "Refunded", "Shipped"),
+            customer: dashboard_pick(i, ["Ada Lovelace", "Grace Hopper", "Alan Turing", "Edsger Dijkstra"]),
+            initials: dashboard_pick(i, ["AL", "GH", "AT", "ED"]),
+            status: dashboard_pick(i, ["Paid", "Pending", "Refunded", "Shipped"]),
             amount: if cents < 10 { "$${20 + i * 7 % 900}.0$cents" } else { "$${20 + i * 7 % 900}.$cents" },
             progress: (i * 13 % 100).to_f32() / 100.0,
             avatar: match i % 4 { 0 => 0x6366F1u32, 1 => 0xF59E0Bu32, 2 => 0x10B981u32, _ => 0xEF4444u32 }
