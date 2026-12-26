@@ -49,7 +49,7 @@ test "realistic workspace typing inserts at the caret and streamed tokens stay v
     defer bench.close()
     let _ = bench.frame(.Typing)?
     let (line, col) = bench.cx.app.read(bench.workspace()) { ws => (ws.lines[ws.cursor_line].clone(), ws.cursor_col) }?
-    assert col == 5 && line.byte(4) == 120 && line.byte(5) != 120
+    assert col == 17 && line.byte(16) == 98 && line == workspace_insert(workspace_source_line(140), 16, "b")
     for i in 0..400u64 {
         let frame = bench.frame(.AgentStreaming)?
         if i == 399 {
@@ -81,6 +81,6 @@ test "realistic workspace bench drives all nine GPUI frame scenarios" {
     let _ = bench.frame(.WindowResize)?
     let _ = bench.frame(.FontZoom)?
     let (scroll, selected, hovered, width, font) = bench.cx.app.read(bench.workspace()) { ws => (ws.scroll_line, ws.selected_entry, ws.hovered_entry, ws.viewport.width.value, ws.font_size) }?
-    assert scroll == 3 && selected == 1 && hovered is .Some(6) && width == 1280.0 && font == 19.0
+    assert scroll == 3 && selected == 1 && hovered is .Some(7) && width == 1536.0 && font == 20.0
     assert bench.stats.len() == 9
 }

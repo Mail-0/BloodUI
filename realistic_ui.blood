@@ -17,25 +17,29 @@ pub struct RealisticWorkspace {
     pub messages: Vec<AgentMessage> = []
     pub viewport: Size<Pixels>
     pub scroll_line: u64 = 0
-    pub cursor_line: u64 = 12
-    pub cursor_col: u64 = 4
+    pub cursor_line: u64 = 140
+    pub cursor_col: u64 = 16
     pub cursor_visible: bool = true
     pub completion: bool = false
     pub typed: u64 = 0
     pub selected_entry: u64 = 0
     pub hovered_entry: Option<u64> = .None
-    pub font_size: f32 = 14.0
+    pub font_size: f32 = 15.0
     pub streamed: u64 = 0
 }
 
 pub const WORKSPACE_LINE_COUNT: u64 = 2000
-pub const WORKSPACE_ENTRY_COUNT: u64 = 120
-pub const WORKSPACE_TITLE_HEIGHT: f32 = 32.0
+pub const WORKSPACE_ENTRY_COUNT: u64 = 600
+pub const WORKSPACE_MESSAGE_COUNT: u64 = 24
+pub const WORKSPACE_TABS_PER_PANE: u64 = 7
+pub const WORKSPACE_VIEWPORT_WIDTH: f32 = 1728.0
+pub const WORKSPACE_VIEWPORT_HEIGHT: f32 = 1080.0
+pub const WORKSPACE_TITLE_HEIGHT: f32 = 34.0
 pub const WORKSPACE_STATUS_HEIGHT: f32 = 24.0
-pub const WORKSPACE_TAB_HEIGHT: f32 = 30.0
-pub const WORKSPACE_ENTRY_HEIGHT: f32 = 22.0
-pub const WORKSPACE_PANEL_WIDTH: f32 = 240.0
-pub const WORKSPACE_AGENT_WIDTH: f32 = 320.0
+pub const WORKSPACE_TAB_HEIGHT: f32 = 32.0
+pub const WORKSPACE_ENTRY_HEIGHT: f32 = 26.0
+pub const WORKSPACE_PANEL_WIDTH: f32 = 280.0
+pub const WORKSPACE_AGENT_WIDTH: f32 = 420.0
 
 pub fn workspace_source_line(index: u64) -> str {
     match index % 8 {
@@ -66,14 +70,18 @@ pub fn RealisticWorkspace.new(viewport: Size<Pixels>) -> RealisticWorkspace {
     for i in 0..WORKSPACE_LINE_COUNT { lines.push(workspace_source_line(i)) }
     let entries: Vec<WorkspaceEntry> = Vec.with_capacity<WorkspaceEntry>(WORKSPACE_ENTRY_COUNT)
     for i in 0..WORKSPACE_ENTRY_COUNT { entries.push(workspace_entry(i)) }
-    let messages: Vec<AgentMessage> = [
-        AgentMessage { author: "You", body: "Why does the editor re-layout every line when I scroll?" },
-        AgentMessage { author: "Agent", body: "The element tree is rebuilt each frame, so layout runs for every visible line." }
-    ]
+    let messages: Vec<AgentMessage> = Vec.with_capacity<AgentMessage>(WORKSPACE_MESSAGE_COUNT)
+    for i in 0..WORKSPACE_MESSAGE_COUNT {
+        messages.push(if i % 2 == 0 {
+            AgentMessage { author: "You", body: "Why does the editor re-layout every line when I scroll through file $i?" }
+        } else {
+            AgentMessage { author: "Agent", body: "The element tree is rebuilt each frame, so layout runs for every visible line in pane $i." }
+        })
+    }
     RealisticWorkspace { lines, entries, messages, viewport }
 }
 
-pub fn RealisticWorkspace.line_height(ws: RealisticWorkspace) -> f32 { ws.font_size * 1.5 }
+pub fn RealisticWorkspace.line_height(ws: RealisticWorkspace) -> f32 { ws.font_size * 1.6 }
 pub fn RealisticWorkspace.char_width(ws: RealisticWorkspace) -> f32 { ws.font_size * 0.6 }
 
 pub fn RealisticWorkspace.editor_height(ws: RealisticWorkspace) -> f32 {
@@ -116,17 +124,17 @@ priv fn workspace_insert(text: str, at: u64, inserted: str) -> str {
     std.text.from_utf8_lossy(bytes.view_of())
 }
 
-pub fn RealisticWorkspace.type_char(mut ws: RealisticWorkspace) {
-    let line = ws.cursor_line
-    if ws.typed % 16 == 15 {
-        ws.lines[line] = workspace_source_line(line)
-        ws.cursor_col = 4
-        ws.completion = false
-    } else {
-        ws.lines[line] = workspace_insert(ws.lines[line], ws.cursor_col, "x")
-        ws.cursor_col += 1
-        ws.completion = true
+pub fn RealisticWorkspace.type_char(mut ws: RealisticWorkspace, step: u64) {
+    if step % 32 == 0 {
+        ws.lines[ws.cursor_line] = workspace_source_line(ws.cursor_line)
+        ws.cursor_line = 140 + (step / 32) % 8
+        ws.cursor_col = 16
     }
+    let line = ws.cursor_line
+    let character: Vec<u8> = [97u8 + (step % 26).to_u8()]
+    ws.lines[line] = workspace_insert(ws.lines[line], ws.cursor_col, std.text.from_utf8_lossy(character.view_of()))
+    ws.cursor_col += 1
+    ws.completion = true
     ws.typed += 1
     ws.cursor_visible = true
 }
@@ -193,9 +201,11 @@ priv fn workspace_editor(ws: RealisticWorkspace, pane: u64) -> Div {
         lines = lines.child(div().absolute().top(.Px(top)).left(.Px(gutter + ws.cursor_col.to_f32() * ws.char_width()))
             .w(.Px(2.0)).h(.Px(ws.line_height())).bg(rgb(0x82AAFF)))
     }
+    let tabs = div().h_full().overflow_hidden()
+    for tab in 0..WORKSPACE_TABS_PER_PANE { tabs = tabs.child(workspace_tab("element_${pane}_$tab.rs", tab == 0)) }
     div().flex_1().h_full().flex_col()
         .child(div().h(.Px(WORKSPACE_TAB_HEIGHT)).w_full().flex_shrink_0().bg(rgb(0x152036))
-            .child(workspace_tab("element_${pane}.rs", true)).child(workspace_tab("window.rs", false)).child(workspace_tab("scene.rs", false)))
+            .child(move tabs))
         .child(move lines)
 }
 
@@ -286,7 +296,9 @@ pub fn RealisticBench.open() -> RealisticBench fails { AppError, WindowError } {
         window.register_sprite("workspace.folder", SpriteAsset { tile: AtlasTileId { texture_id: 2, tile_id: 0 }, intrinsic_size: icon })
         window.register_sprite("workspace.file", SpriteAsset { tile: AtlasTileId { texture_id: 2, tile_id: 1 }, intrinsic_size: icon })
     }?
-    let workspace = cx.app.new_entity(RealisticWorkspace.new(size(px(BENCH_VIEWPORT_WIDTH), px(BENCH_VIEWPORT_HEIGHT))))?
+    let viewport = size(px(WORKSPACE_VIEWPORT_WIDTH), px(WORKSPACE_VIEWPORT_HEIGHT))
+    let _ = cx.resize_window(id, viewport)?
+    let workspace = cx.app.new_entity(RealisticWorkspace.new(viewport))?
     RealisticBench { cx: move cx, id, workspace }
 }
 
@@ -297,13 +309,20 @@ pub fn RealisticBench.close(move bench: RealisticBench) {
 
 pub fn RealisticBench.workspace(bench: RealisticBench) -> Entity<RealisticWorkspace> { bench.workspace }
 
-priv fn workspace_resize_extent(tick: u64) -> Size<Pixels> {
-    match tick % 4 {
-        0 => size(px(1200.0), px(760.0))
-        1 => size(px(1120.0), px(720.0))
-        2 => size(px(1200.0), px(760.0))
-        _ => size(px(BENCH_VIEWPORT_WIDTH), px(BENCH_VIEWPORT_HEIGHT))
-    }
+priv fn workspace_triangle(step: u64, period: u64) -> f32 {
+    let phase = step % period
+    (if phase < period / 2 { phase } else { period - phase }).to_f32()
+}
+
+priv fn workspace_resize_extent(step: u64) -> Size<Pixels> {
+    let delta = workspace_triangle(step, 32)
+    size(px(WORKSPACE_VIEWPORT_WIDTH - delta * 24.0), px(WORKSPACE_VIEWPORT_HEIGHT - delta * 12.0))
+}
+
+priv fn workspace_hover_position(step: u64) -> Point<Pixels> {
+    let row = (step % 24).to_f32()
+    if step % 48 < 24 { point(px(120.0), px(WORKSPACE_TITLE_HEIGHT + WORKSPACE_ENTRY_HEIGHT * (row + 0.5))) }
+    else { point(px(WORKSPACE_PANEL_WIDTH + 60.0 + row * 40.0), px(50.0)) }
 }
 
 priv fn workspace_apply(mut app: App, entity: Entity<RealisticWorkspace>, scenario: WorkspaceScenario, tick: u64, position: Point<Pixels>, extent: Size<Pixels>) -> () fails { AppError } {
@@ -311,20 +330,20 @@ priv fn workspace_apply(mut app: App, entity: Entity<RealisticWorkspace>, scenar
         match scenario {
             .FullRefresh => {}
             .CursorBlink => { ws.cursor_visible = !ws.cursor_visible }
-            .Typing => ws.type_char()
+            .Typing => ws.type_char(tick)
             .EditorScroll => ws.scroll_lines(3)
             .ProjectPanelNavigation => { ws.selected_entry = (ws.selected_entry + 1) % std.num.max(ws.entries.len(), 1) }
             .AgentStreaming => ws.stream_token()
             .Hover => { ws.hovered_entry = ws.entry_at(position) }
             .WindowResize => { ws.viewport = extent }
-            .FontZoom => { ws.font_size = 11.0 + (tick % 10).to_f32() }
+            .FontZoom => { ws.font_size = 11.0 + workspace_triangle(tick, 18) }
         }
         ecx.notify()?
     }?
 }
 
 priv fn workspace_step(mut cx: TestAppContext, id: WindowId, entity: Entity<RealisticWorkspace>, tick: u64, scenario: WorkspaceScenario) -> BenchFrame fails { AppError, WindowError, LayoutError, ElementError } {
-    let position = point(px(80.0), px(WORKSPACE_TITLE_HEIGHT + (tick % 24).to_f32() * WORKSPACE_ENTRY_HEIGHT + WORKSPACE_ENTRY_HEIGHT / 2.0))
+    let position = workspace_hover_position(tick)
     let extent = workspace_resize_extent(tick)
     match scenario {
         .Hover => { let _ = cx.simulate_mouse_move(id, position)? }
@@ -337,8 +356,8 @@ priv fn workspace_step(mut cx: TestAppContext, id: WindowId, entity: Entity<Real
 }
 
 pub fn RealisticBench.frame(mut bench: RealisticBench, scenario: WorkspaceScenario) -> BenchFrame fails { AppError, WindowError, LayoutError, ElementError } {
-    let tick = bench.tick
     bench.tick += 1
+    let tick = bench.tick
     let frame = workspace_step(mut bench.cx, bench.id, bench.workspace, tick, scenario)?
     bench.stats.record(frame.sample)
     frame
