@@ -37,4 +37,13 @@ From the package root, run these commands with Blood installed:
 blood check
 blood test
 blood lint
+blood bench
 ```
+
+`blood bench` runs CPU-side frame benchmarks modeled on GPUI's `dashboard_table` and `realistic_ui` suites ([zed#67868](https://github.com/zed-industries/zed/pull/67868)):
+
+- `bench_dashboard_table_{30,300,3000}_{refresh,hover,scroll}` and `bench_dashboard_table_3000_click` render a non-virtualized 1280x800 table with avatars, status pills, progress bars, and Open buttons.
+- `bench_realistic_ui_*` covers full refresh, cursor blink, typing with a completion menu, editor scroll, project panel navigation, agent streaming, hover, window resize, and font zoom on a workspace with a title bar, project panel, split editors, agent panel, and status bar.
+- `bench_dashboard_table_3000_compile_frame` isolates `compile_frame`, and `bench_uniform_list_1m_scroll` scrolls a 1,000,000-row `UniformList`.
+
+Each frame times layout, prepaint, and paint (`render_ns`) separately from `compile_frame` (`compile_ns`). `FrameStats` reports p50/p90/p95/p99/max and overruns against a `FrameBudget` such as `FrameBudget.at_hz(144)`. `BenchFrame.present` adds native present time when a `NativeWindow` is available. GPU timestamps and shader statistics are not measured because `pkg/ui` does not expose them.

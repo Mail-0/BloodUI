@@ -1,0 +1,335 @@
+namespace bloodui
+
+pub struct WorkspaceEntry {
+    pub name: str
+    pub depth: u64
+    pub is_dir: bool
+}
+
+pub struct AgentMessage {
+    pub author: str
+    pub body: str
+}
+
+pub struct RealisticWorkspace {
+    pub lines: Vec<str> = []
+    pub entries: Vec<WorkspaceEntry> = []
+    pub messages: Vec<AgentMessage> = []
+    pub viewport: Size<Pixels>
+    pub scroll_line: u64 = 0
+    pub cursor_line: u64 = 12
+    pub cursor_col: u64 = 4
+    pub cursor_visible: bool = true
+    pub completion: bool = false
+    pub typed: u64 = 0
+    pub selected_entry: u64 = 0
+    pub hovered_entry: Option<u64> = .None
+    pub font_size: f32 = 14.0
+    pub streamed: u64 = 0
+}
+
+pub const WORKSPACE_LINE_COUNT: u64 = 2000
+pub const WORKSPACE_ENTRY_COUNT: u64 = 120
+pub const WORKSPACE_TITLE_HEIGHT: f32 = 32.0
+pub const WORKSPACE_STATUS_HEIGHT: f32 = 24.0
+pub const WORKSPACE_TAB_HEIGHT: f32 = 30.0
+pub const WORKSPACE_ENTRY_HEIGHT: f32 = 22.0
+pub const WORKSPACE_PANEL_WIDTH: f32 = 240.0
+pub const WORKSPACE_AGENT_WIDTH: f32 = 320.0
+
+pub fn workspace_source_line(index: u64) -> str {
+    match index % 8 {
+        0 => "pub fn render_item_$index(cx: &mut Context, value: u64) -> AnyElement {"
+        1 => "    let label = format!(\"item {}\", value + $index);"
+        2 => "    if value % 2 == 0 { return div().child(label).into_any(); }"
+        3 => "    // render $index rows with syntax highlighting"
+        4 => "    let offset = self.scroll_top + $index as f32 * LINE_HEIGHT;"
+        5 => "    cx.notify();"
+        6 => "    div().flex().gap_2().child(Label::new(label)).into_any()"
+        _ => "}"
+    }
+}
+
+priv fn workspace_entry(index: u64) -> WorkspaceEntry {
+    match index % 6 {
+        0 => WorkspaceEntry { name: "crate_${index / 6}", depth: 0, is_dir: true }
+        1 => WorkspaceEntry { name: "src", depth: 1, is_dir: true }
+        2 => WorkspaceEntry { name: "lib.rs", depth: 2, is_dir: false }
+        3 => WorkspaceEntry { name: "element_$index.rs", depth: 2, is_dir: false }
+        4 => WorkspaceEntry { name: "window_$index.rs", depth: 2, is_dir: false }
+        _ => WorkspaceEntry { name: "Cargo.toml", depth: 1, is_dir: false }
+    }
+}
+
+pub fn RealisticWorkspace.new(viewport: Size<Pixels>) -> RealisticWorkspace {
+    let lines: Vec<str> = Vec.with_capacity<str>(WORKSPACE_LINE_COUNT)
+    for i in 0..WORKSPACE_LINE_COUNT { lines.push(workspace_source_line(i)) }
+    let entries: Vec<WorkspaceEntry> = Vec.with_capacity<WorkspaceEntry>(WORKSPACE_ENTRY_COUNT)
+    for i in 0..WORKSPACE_ENTRY_COUNT { entries.push(workspace_entry(i)) }
+    let messages: Vec<AgentMessage> = [
+        AgentMessage { author: "You", body: "Why does the editor re-layout every line when I scroll?" },
+        AgentMessage { author: "Agent", body: "The element tree is rebuilt each frame, so layout runs for every visible line." }
+    ]
+    RealisticWorkspace { lines, entries, messages, viewport }
+}
+
+pub fn RealisticWorkspace.line_height(ws: RealisticWorkspace) -> f32 { ws.font_size * 1.5 }
+pub fn RealisticWorkspace.char_width(ws: RealisticWorkspace) -> f32 { ws.font_size * 0.6 }
+
+pub fn RealisticWorkspace.editor_height(ws: RealisticWorkspace) -> f32 {
+    std.num.max(ws.viewport.height.value - WORKSPACE_TITLE_HEIGHT - WORKSPACE_STATUS_HEIGHT - WORKSPACE_TAB_HEIGHT, 0.0)
+}
+
+pub fn RealisticWorkspace.visible_lines(ws: RealisticWorkspace) -> u64 {
+    (ws.editor_height() / ws.line_height()).to_u64() + 1
+}
+
+pub fn RealisticWorkspace.visible_entries(ws: RealisticWorkspace) -> u64 {
+    let height = std.num.max(ws.viewport.height.value - WORKSPACE_TITLE_HEIGHT - WORKSPACE_STATUS_HEIGHT, 0.0)
+    std.num.max((height / WORKSPACE_ENTRY_HEIGHT).to_u64(), 1)
+}
+
+pub fn RealisticWorkspace.first_entry(ws: RealisticWorkspace) -> u64 {
+    let visible = ws.visible_entries()
+    if ws.selected_entry >= visible { ws.selected_entry - visible + 1 } else { 0 }
+}
+
+pub fn RealisticWorkspace.entry_at(ws: RealisticWorkspace, position: Point<Pixels>) -> Option<u64> {
+    let y = position.y.value - WORKSPACE_TITLE_HEIGHT
+    if y < 0.0 || position.x.value >= WORKSPACE_PANEL_WIDTH { return .None }
+    let index = ws.first_entry() + (y / WORKSPACE_ENTRY_HEIGHT).to_u64()
+    if index < ws.entries.len() { .Some(index) } else { .None }
+}
+
+pub fn RealisticWorkspace.scroll_lines(mut ws: RealisticWorkspace, delta: u64) {
+    let visible = ws.visible_lines()
+    let last = if ws.lines.len() > visible { ws.lines.len() - visible } else { 0 }
+    ws.scroll_line = if ws.scroll_line + delta > last { 0 } else { ws.scroll_line + delta }
+}
+
+pub fn RealisticWorkspace.type_char(mut ws: RealisticWorkspace) {
+    let line = ws.cursor_line
+    if ws.typed % 16 == 15 {
+        ws.lines[line] = workspace_source_line(line)
+        ws.cursor_col = 4
+        ws.completion = false
+    } else {
+        ws.lines[line].push("x")
+        ws.cursor_col += 1
+        ws.completion = true
+    }
+    ws.typed += 1
+    ws.cursor_visible = true
+}
+
+pub fn RealisticWorkspace.stream_token(mut ws: RealisticWorkspace) {
+    let token = ws.streamed
+    ws.streamed += 1
+    let last = ws.messages.len() - 1
+    if ws.messages[last].author != "Agent" || ws.messages[last].body.len() > 1200 {
+        ws.messages.push(AgentMessage { author: "Agent", body: "Streaming" })
+        if ws.messages.len() > 8 { let _ = ws.messages.remove(0) ?? AgentMessage { author: "", body: "" } }
+        return
+    }
+    ws.messages[last].body.push(" token$token")
+}
+
+priv fn workspace_token_color(token: str, in_comment: bool) -> Rgba {
+    if in_comment { return rgb(0x6A7A94) }
+    if token == "pub" || token == "fn" || token == "let" || token == "if" || token == "return" || token == "as" || token == "mut" {
+        return rgb(0xC792EA)
+    }
+    if token.contains("\"") { return rgb(0xA5D6A7) }
+    if token.byte(0) >= 48 && token.byte(0) <= 57 { return rgb(0xF2A272) }
+    if token.contains("(") { return rgb(0x82AAFF) }
+    rgb(0xD6DEEB)
+}
+
+priv fn workspace_line(ws: RealisticWorkspace, index: u64, gutter: f32) -> Div {
+    let line_height = ws.line_height()
+    let font_size = px(ws.font_size)
+    let row = div().h(.Px(line_height)).w_full().flex_shrink_0().items_center()
+        .child(text("${index + 1}").w(.Px(gutter)).font_size(font_size).text_color(rgb(0x4B5A73)))
+    let indent: u64 = 0
+    let in_comment = false
+    let code = div().items_center().gap(ws.char_width())
+    for token in ws.lines[index].split(" ") {
+        if token.is_empty() { indent += 1; continue }
+        if token.starts_with("//") { in_comment = true }
+        let color = workspace_token_color(token, in_comment)
+        code = code.child(text(token.clone()).font_size(font_size).text_color(color))
+    }
+    row.child(code.pl(indent.to_f32() * ws.char_width()))
+}
+
+priv fn workspace_icon(is_dir: bool) -> Svg {
+    let key = if is_dir { "workspace.folder" } else { "workspace.file" }
+    Svg.new(key, size(px(14.0), px(14.0)))
+}
+
+priv fn workspace_tab(move label: str, active: bool) -> Div {
+    let fill = if active { rgb(0x1E2A40) } else { rgb(0x152036) }
+    div().h_full().px(12.0).gap(6.0).items_center().bg(fill).child(workspace_icon(false)).child(text(move label))
+}
+
+priv fn workspace_editor(ws: RealisticWorkspace, pane: u64) -> Div {
+    let gutter = ws.char_width() * 5.0 + 8.0
+    let visible = ws.visible_lines()
+    let start = if pane == 0 { ws.scroll_line } else { (ws.scroll_line + 500) % std.num.max(ws.lines.len(), 1) }
+    let end = std.num.min(start + visible, ws.lines.len())
+    let lines = div().flex_1().w_full().flex_col().relative().overflow_hidden().bg(rgb(0x1E2A40))
+    for index in start..end { lines = lines.child(workspace_line(ws, index, gutter)) }
+    if pane == 0 && ws.cursor_visible && ws.cursor_line >= start && ws.cursor_line < end {
+        let top = (ws.cursor_line - start).to_f32() * ws.line_height()
+        lines = lines.child(div().absolute().top(.Px(top)).left(.Px(gutter + ws.cursor_col.to_f32() * ws.char_width()))
+            .w(.Px(2.0)).h(.Px(ws.line_height())).bg(rgb(0x82AAFF)))
+    }
+    div().flex_1().h_full().flex_col()
+        .child(div().h(.Px(WORKSPACE_TAB_HEIGHT)).w_full().flex_shrink_0().bg(rgb(0x152036))
+            .child(workspace_tab("element_${pane}.rs", true)).child(workspace_tab("window.rs", false)).child(workspace_tab("scene.rs", false)))
+        .child(move lines)
+}
+
+priv fn workspace_project_panel(ws: RealisticWorkspace) -> Div {
+    let panel = div().w(.Px(WORKSPACE_PANEL_WIDTH)).h_full().flex_shrink_0().flex_col().overflow_hidden().bg(rgb(0x152036))
+    let first = ws.first_entry()
+    let end = std.num.min(first + ws.visible_entries(), ws.entries.len())
+    for index in first..end {
+        let entry = ws.entries.get_view(index) ?? continue
+        let hovered = ws.hovered_entry is .Some(h) && h == index
+        let fill = if index == ws.selected_entry { rgb(0x2B4A7A) } else if hovered { rgb(0x22314D) } else { rgb(0x152036) }
+        panel = panel.child(div().id(ElementId.new("workspace.entry.$index")).h(.Px(WORKSPACE_ENTRY_HEIGHT)).w_full().flex_shrink_0()
+            .items_center().gap(6.0).pl(8.0 + entry.depth.to_f32() * 12.0).bg(fill).cursor(.Pointer)
+            .child(workspace_icon(entry.is_dir)).child(text(entry.name.clone())))
+    }
+    panel
+}
+
+priv fn workspace_agent_panel(ws: RealisticWorkspace) -> Div {
+    let panel = div().w(.Px(WORKSPACE_AGENT_WIDTH)).h_full().flex_shrink_0().flex_col().gap(8.0).p(8.0).overflow_hidden().bg(rgb(0x131C2E))
+        .child(div().h(.Px(28.0)).w_full().items_center().justify_between().child(text("Agent").font_size(px(13.0)))
+            .child(div().gap(6.0).child(workspace_icon(false)).child(workspace_icon(true))))
+    for message in ws.messages {
+        let fill = if message.author == "You" { rgb(0x22314D) } else { rgb(0x1A253B) }
+        panel = panel.child(div().w_full().flex_col().gap(4.0).p(8.0).rounded(6.0).bg(fill)
+            .child(text(message.author.clone()).font_size(px(12.0)).text_color(rgb(0x8A9BB8)))
+            .child(text(message.body.clone()).w_full()))
+    }
+    panel
+}
+
+priv fn workspace_completion(ws: RealisticWorkspace) -> Anchored {
+    let x = WORKSPACE_PANEL_WIDTH + ws.char_width() * 5.0 + 8.0 + ws.cursor_col.to_f32() * ws.char_width()
+    let y = WORKSPACE_TITLE_HEIGHT + WORKSPACE_TAB_HEIGHT + (ws.cursor_line - std.num.min(ws.scroll_line, ws.cursor_line) + 1).to_f32() * ws.line_height()
+    let menu = div().w(.Px(260.0)).flex_col().p(4.0).rounded(6.0).bg(rgb(0x22314D))
+        .shadow(BoxShadow { color: rgba(0x00000080), offset: point(px(0.0), px(4.0)), blur_radius: px(12.0), spread_radius: px(0.0) })
+    for k in 0..8u64 {
+        let fill = if k == ws.typed % 8 { rgb(0x2B4A7A) } else { rgb(0x22314D) }
+        menu = menu.child(div().h(.Px(22.0)).w_full().px(6.0).gap(6.0).items_center().bg(fill)
+            .child(workspace_icon(false)).child(text("complete_item_$k")).child(text("fn(u64) -> u64").text_color(rgb(0x6A7A94))))
+    }
+    Anchored.new(point(px(x), px(y)), .TopLeft, move menu)
+}
+
+pub fn RealisticWorkspace.view(ws: RealisticWorkspace) -> Div {
+    let title = div().h(.Px(WORKSPACE_TITLE_HEIGHT)).w_full().flex_shrink_0().items_center().justify_between().px(10.0).bg(rgb(0x0F1728))
+        .child(div().gap(8.0).items_center()
+            .child(div().size(.Px(12.0), .Px(12.0)).rounded(6.0).bg(rgb(0xFF5F57)))
+            .child(div().size(.Px(12.0), .Px(12.0)).rounded(6.0).bg(rgb(0xFEBC2E)))
+            .child(div().size(.Px(12.0), .Px(12.0)).rounded(6.0).bg(rgb(0x28C840)))
+            .child(text("bloodui")).child(text("main").text_color(rgb(0x8A9BB8))))
+        .child(div().gap(8.0).child(workspace_icon(false)).child(workspace_icon(true)).child(text("Share")))
+    let status = div().h(.Px(WORKSPACE_STATUS_HEIGHT)).w_full().flex_shrink_0().items_center().gap(16.0).px(10.0).bg(rgb(0x0F1728))
+        .child(text("main")).child(text("0 errors")).child(text("Ln ${ws.cursor_line + 1}, Col ${ws.cursor_col + 1}"))
+        .child(text("Rust")).child(text("UTF-8")).child(text("${ws.font_size.to_u64()}px"))
+    let body = div().flex_1().w_full().overflow_hidden()
+        .child(workspace_project_panel(ws)).child(workspace_editor(ws, 0)).child(workspace_editor(ws, 1)).child(workspace_agent_panel(ws))
+    let root = div().size_full().flex_col().bg(rgb(0x111A2C)).text_color(rgb(0xD6DEEB)).child(move title).child(move body).child(move status)
+    if ws.completion { root.child(workspace_completion(ws)) } else { root }
+}
+
+@derive(Copy, Eq)
+pub enum WorkspaceScenario { FullRefresh, CursorBlink, Typing, EditorScroll, ProjectPanelNavigation, AgentStreaming, Hover, WindowResize, FontZoom }
+
+pub struct RealisticBench {
+    priv cx: TestAppContext
+    priv id: WindowId
+    priv workspace: Entity<RealisticWorkspace>
+    priv tick: u64 = 0
+    pub stats: FrameStats = FrameStats {}
+}
+
+priv const WORKSPACE_FOLDER_SVG: str = "<svg xmlns='http://www.w3.org/2000/svg' width='14' height='14'><path d='M1 3h5l2 2h5v7H1z' fill='#8AB4F8'/></svg>"
+priv const WORKSPACE_FILE_SVG: str = "<svg xmlns='http://www.w3.org/2000/svg' width='14' height='14'><path d='M3 1h6l3 3v9H3z' fill='#C3CEE3'/></svg>"
+
+pub fn RealisticWorkspace.register_assets(mut native: NativeWindow) -> () needs { ui.WindowHost } fails { AssetError } {
+    let _ = native.register_svg_bytes("workspace.folder", WORKSPACE_FOLDER_SVG, 14, 14)?
+    let _ = native.register_svg_bytes("workspace.file", WORKSPACE_FILE_SVG, 14, 14)?
+}
+
+pub fn RealisticBench.open() -> RealisticBench fails { AppError, WindowError } {
+    let cx = TestAppContext.new()
+    errdefer cx.close()
+    let id = open_bench_window(mut cx, "BloodUI realistic_ui")?
+    let icon = size(px(14.0), px(14.0))
+    cx.update_window(id) { window =>
+        window.register_sprite("workspace.folder", SpriteAsset { tile: AtlasTileId { texture_id: 2, tile_id: 0 }, intrinsic_size: icon })
+        window.register_sprite("workspace.file", SpriteAsset { tile: AtlasTileId { texture_id: 2, tile_id: 1 }, intrinsic_size: icon })
+    }?
+    let workspace = cx.app.new_entity(RealisticWorkspace.new(size(px(BENCH_VIEWPORT_WIDTH), px(BENCH_VIEWPORT_HEIGHT))))?
+    RealisticBench { cx: move cx, id, workspace }
+}
+
+pub fn RealisticBench.close(move bench: RealisticBench) {
+    let RealisticBench { cx, .. } = move bench
+    cx.close()
+}
+
+pub fn RealisticBench.workspace(bench: RealisticBench) -> Entity<RealisticWorkspace> { bench.workspace }
+
+priv fn workspace_resize_extent(tick: u64) -> Size<Pixels> {
+    match tick % 4 {
+        0 => size(px(1200.0), px(760.0))
+        1 => size(px(1120.0), px(720.0))
+        2 => size(px(1200.0), px(760.0))
+        _ => size(px(BENCH_VIEWPORT_WIDTH), px(BENCH_VIEWPORT_HEIGHT))
+    }
+}
+
+priv fn workspace_apply(mut app: App, entity: Entity<RealisticWorkspace>, scenario: WorkspaceScenario, tick: u64, position: Point<Pixels>, extent: Size<Pixels>) -> () fails { AppError } {
+    app.update_entity(entity) { ws, ecx =>
+        match scenario {
+            .FullRefresh => {}
+            .CursorBlink => { ws.cursor_visible = !ws.cursor_visible }
+            .Typing => ws.type_char()
+            .EditorScroll => ws.scroll_lines(3)
+            .ProjectPanelNavigation => { ws.selected_entry = (ws.selected_entry + 1) % std.num.max(ws.entries.len(), 1) }
+            .AgentStreaming => ws.stream_token()
+            .Hover => { ws.hovered_entry = ws.entry_at(position) }
+            .WindowResize => { ws.viewport = extent }
+            .FontZoom => { ws.font_size = 11.0 + (tick % 10).to_f32() }
+        }
+        ecx.notify()?
+    }?
+}
+
+priv fn workspace_step(mut cx: TestAppContext, id: WindowId, entity: Entity<RealisticWorkspace>, tick: u64, scenario: WorkspaceScenario) -> BenchFrame fails { AppError, WindowError, LayoutError, ElementError } {
+    let position = point(px(80.0), px(WORKSPACE_TITLE_HEIGHT + (tick % 24).to_f32() * WORKSPACE_ENTRY_HEIGHT + WORKSPACE_ENTRY_HEIGHT / 2.0))
+    let extent = workspace_resize_extent(tick)
+    match scenario {
+        .Hover => { let _ = cx.simulate_mouse_move(id, position)? }
+        .WindowResize => { let _ = cx.resize_window(id, extent)? }
+        _ => {}
+    }
+    workspace_apply(mut cx.app, entity, scenario, tick, position, extent)?
+    let view = cx.app.read(entity) { ws => ws.view() }?
+    cx.bench_frame(id, move view)?
+}
+
+pub fn RealisticBench.frame(mut bench: RealisticBench, scenario: WorkspaceScenario) -> BenchFrame fails { AppError, WindowError, LayoutError, ElementError } {
+    let tick = bench.tick
+    bench.tick += 1
+    let frame = workspace_step(mut bench.cx, bench.id, bench.workspace, tick, scenario)?
+    bench.stats.record(frame.sample)
+    frame
+}
