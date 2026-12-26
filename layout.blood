@@ -252,6 +252,21 @@ priv fn make_layout_node(
         align_items, align_self, align_content, justify_content, position, overflow,
         box_size, gap, padding, rare, grid
     } = move style
+    let has_flex = flex_grow != 0.0 || flex_shrink != 1.0 || flex_basis != .Auto
+    let has_box = box_size.width != .Auto || box_size.height != .Auto
+    let has_gap = gap.width != .Px(0.0) || gap.height != .Px(0.0)
+    let has_pad = padding.top != .Px(0.0) || padding.right != .Px(0.0) || padding.bottom != .Px(0.0) || padding.left != .Px(0.0)
+    let has_content = min_content.width != 0.0 || min_content.height != 0.0 || max_content.width != 0.0 || max_content.height != 0.0
+    let has_rare = !rare.is_empty()
+    let has_grid = !grid.is_empty()
+    let mask: u64 = (if has_flex { 1u64 } else { 0u64 }) |
+        (if has_box { 2u64 } else { 0u64 }) |
+        (if has_gap { 4u64 } else { 0u64 }) |
+        (if has_pad { 8u64 } else { 0u64 }) |
+        (if has_content { 16u64 } else { 0u64 }) |
+        (if ch != 0 { 32u64 } else { 0u64 }) |
+        (if has_rare { 64u64 } else { 0u64 }) |
+        (if has_grid { 128u64 } else { 0u64 })
     let flags = display_tag(display) |
         (flex_dir_tag(flex_direction) << 3u64) |
         (flex_wrap_tag(flex_wrap) << 6u64) |
@@ -261,21 +276,22 @@ priv fn make_layout_node(
         (justify_tag(justify_content) << 21u64) |
         (pos_tag(position) << 25u64) |
         (overflow_tag(overflow) << 27u64) |
-        (children_len.to_u64() << 32u64)
+        (mask << 29u64) |
+        (children_len.to_u64() << 37u64)
     let h = lmix(14695981039346656037u64, flags)
-    if flex_grow != 0.0 || flex_shrink != 1.0 || flex_basis != .Auto {
+    if has_flex {
         h = lmix(lmix(h, (f32_key(flex_grow) << 32u64) | f32_key(flex_shrink)), length_key(flex_basis))
     }
-    if box_size.width != .Auto || box_size.height != .Auto {
+    if has_box {
         h = lmix(lmix(h, length_key(box_size.width)), length_key(box_size.height))
     }
-    if gap.width != .Px(0.0) || gap.height != .Px(0.0) {
+    if has_gap {
         h = lmix(lmix(h, length_key(gap.width)), length_key(gap.height))
     }
-    if padding.top != .Px(0.0) || padding.right != .Px(0.0) || padding.bottom != .Px(0.0) || padding.left != .Px(0.0) {
+    if has_pad {
         h = lmix(lmix(lmix(lmix(h, length_key(padding.top)), length_key(padding.right)), length_key(padding.bottom)), length_key(padding.left))
     }
-    if min_content.width != 0.0 || min_content.height != 0.0 || max_content.width != 0.0 || max_content.height != 0.0 {
+    if has_content {
         h = lmix(lmix(h, (f32_key(min_content.width) << 32u64) | f32_key(min_content.height)), (f32_key(max_content.width) << 32u64) | f32_key(max_content.height))
     }
     if ch != 0 { h = lmix(h, ch) }
