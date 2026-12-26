@@ -1,0 +1,132 @@
+namespace bloodui
+
+@derive(Copy, Eq, Hash)
+pub struct WindowId { pub value: u64 }
+
+@derive(Copy, Eq)
+pub enum WindowBounds {
+    Windowed { bounds: Bounds<Pixels> }
+    Maximized { bounds: Bounds<Pixels> }
+    Fullscreen { bounds: Bounds<Pixels> }
+}
+
+pub fn WindowBounds.bounds(mode: WindowBounds) -> Bounds<Pixels> {
+    match mode {
+        .Windowed { bounds } | .Maximized { bounds } | .Fullscreen { bounds } => bounds
+    }
+}
+
+priv fn resized_bounds(mode: WindowBounds, viewport: Size<Pixels>) -> WindowBounds {
+    let bounds = Bounds.new(mode.bounds().origin(), viewport)
+    match mode {
+        .Windowed { .. } => .Windowed { bounds }
+        .Maximized { .. } => .Maximized { bounds }
+        .Fullscreen { .. } => .Fullscreen { bounds }
+    }
+}
+
+pub struct WindowOptions {
+    pub bounds: WindowBounds
+    pub title: str
+    pub scale_factor: f32 = 1.0
+}
+
+@derive(Copy, Eq)
+pub enum WindowError {
+    MissingWindow
+    InvalidViewport
+    InvalidScale
+}
+
+pub struct Window {
+    priv id: WindowId
+    priv bounds: WindowBounds
+    priv title: str
+    priv scale_factor: f32
+    priv dirty: bool
+    priv frame_count: u64
+}
+
+pub fn Window.id(window: Window) -> WindowId { window.id }
+pub fn Window.bounds(window: Window) -> WindowBounds { window.bounds }
+pub fn Window.viewport_size(window: Window) -> Size<Pixels> { window.bounds.bounds().size() }
+pub fn Window.scale_factor(window: Window) -> f32 { window.scale_factor }
+pub fn Window.title(window: Window) -> view str { window.title }
+pub fn Window.is_dirty(window: Window) -> bool { window.dirty }
+pub fn Window.frame_count(window: Window) -> u64 { window.frame_count }
+
+pub fn Window.invalidate(mut window: Window) {
+    window.dirty = true
+}
+
+pub fn Window.set_title(mut window: Window, move title: str) {
+    if window.title == title { return }
+    window.title = move title
+    window.invalidate()
+}
+
+priv fn check_viewport(viewport: Size<Pixels>) -> () fails { WindowError } {
+    let w = viewport.width.value
+    let h = viewport.height.value
+    if !w.is_finite() || !h.is_finite() || w < 0.0 || h < 0.0 { fail .InvalidViewport }
+}
+
+priv fn check_scale(scale: f32) -> () fails { WindowError } {
+    if !scale.is_finite() || scale <= 0.0 { fail .InvalidScale }
+}
+
+pub fn Window.new(id: WindowId, options: WindowOptions) -> Window fails { WindowError } {
+    check_viewport(options.bounds.bounds().size())?
+    check_scale(options.scale_factor)?
+    Window {
+        id,
+        bounds: options.bounds,
+        title: options.title.clone(),
+        scale_factor: options.scale_factor,
+        dirty: true,
+        frame_count: 0,
+    }
+}
+
+pub fn Window.resize(mut window: Window, viewport: Size<Pixels>) -> bool fails { WindowError } {
+    check_viewport(viewport)?
+    if window.viewport_size() == viewport { return false }
+    window.bounds = resized_bounds(window.bounds, viewport)
+    window.invalidate()
+    true
+}
+
+pub fn Window.set_scale_factor(mut window: Window, scale: f32) -> bool fails { WindowError } {
+    check_scale(scale)?
+    if window.scale_factor == scale { return false }
+    window.scale_factor = scale
+    window.invalidate()
+    true
+}
+
+pub fn Window.refresh(mut window: Window) -> bool {
+    if !window.dirty { return false }
+    window.dirty = false
+    window.frame_count += 1
+    true
+}
+
+pub service PlatformHost {
+    fn open(id: WindowId, options: WindowOptions) -> Window fails { WindowError }
+    fn resize(mut window: Window, viewport: Size<Pixels>) -> bool fails { WindowError }
+    fn refresh(mut window: Window) -> bool
+}
+
+pub layer HeadlessHost: PlatformHost {
+    fn open(id: WindowId, options: WindowOptions) -> Window fails { WindowError } {
+        Window.new(id, options)?
+    }
+
+    fn resize(mut window: Window, viewport: Size<Pixels>) -> bool fails { WindowError } {
+        window.resize(viewport)?
+    }
+
+    fn refresh(mut window: Window) -> bool {
+        window.refresh()
+    }
+}

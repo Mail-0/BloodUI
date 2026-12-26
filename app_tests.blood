@@ -1,0 +1,138 @@
+namespace bloodui
+
+@derive(Copy)
+priv struct TestCounter { priv count: u64 }
+priv struct TestLog { priv items: Vec<u64> }
+priv struct WrongGlobal { priv text: str }
+@derive(Copy)
+priv struct AppTestSignal { priv value: u64 }
+
+impl Global for TestLog { fn key() -> str { "bloodui.tests.log" } }
+impl Global for WrongGlobal { fn key() -> str { "bloodui.tests.log" } }
+
+priv fn count_notification(mut app: App, source: EntityId) {
+    let _ = app.update_global<TestLog, ()> { log, _ => log.items.push(source.slot + 100) } ?? ()
+}
+
+priv fn log_signal(mut app: App, event: Event) {
+    if event.read<AppTestSignal>() is .Some(signal) {
+        let _ = app.update_global<TestLog, ()> { log, _ => log.items.push(signal.value) } ?? ()
+    }
+}
+
+test "read and update heterogeneous entities and reject stale and foreign handles" {
+    let app = App.new()
+    defer app.close()
+    let other = App.new()
+    defer other.close()
+    let entity = app.new_entity(TestCounter { count: 7 })?
+    let message = app.new_entity("text longer than the inline Blood string capacity")?
+    let same_slot = other.new_entity(TestCounter { count: 123 })?
+    assert same_slot.id() == entity.id()
+    let weak = entity.downgrade()
+    assert weak.upgrade(app).is_some()
+    assert weak.upgrade(other).is_none()
+    assert (try { other.read(entity) { item => item.count }? }) is .Err(.MissingEntity)
+    assert app.read(entity) { item => item.count }? == 7
+    assert app.read(message) { item => item.clone() }? == "text longer than the inline Blood string capacity"
+    app.update_entity(entity) { item, cx =>
+        assert cx.entity() == entity
+        item.count += 1
+    }?
+    assert app.read(entity) { item => item.count }? == 8
+    app.release(entity)?
+    assert weak.upgrade(app).is_none()
+    let replacement = app.new_entity(17u64)?
+    assert entity.id().slot == replacement.id().slot
+    assert entity.id().generation != replacement.id().generation
+    assert (try { app.release(entity)? }) is .Err(.MissingEntity)
+    assert weak.upgrade(app).is_none()
+    assert app.read(replacement) { item => item }? == 17
+}
+
+test "leased entity rejects re-entry and is restored after a failed update" {
+    let app = App.new()
+    defer app.close()
+    let entity = app.new_entity(1u64)?
+    let other = app.new_entity(2u64)?
+    let outcome = try app.update_entity(entity) { value, cx =>
+        assert entity.downgrade().upgrade(cx.app).is_some()
+        assert (try { cx.app.read(entity) { n => n }? }) is .Err(.EntityLeased)
+        assert (try { cx.app.release(entity)? }) is .Err(.EntityLeased)
+        assert (try { cx.app.update_entity(entity) { _, _ => () }? }) is .Err(.EntityLeased)
+        cx.app.update_entity(other) { n, _ => n += 1 }?
+        value += 4
+        fail AppError.MissingGlobal
+    }
+    assert outcome is .Err(.MissingGlobal)
+    assert app.read(entity) { n => n }? == 5
+    assert app.read(other) { n => n }? == 3
+}
+
+test "effects flush in order after the outermost update and unsubscribe consumes the token" {
+    let app = App.new()
+    defer app.close()
+    let source = app.new_entity(0u64)?
+    let unrelated = app.new_entity(0u64)?
+    app.set_global(TestLog { items: [] })?
+    let observer = app.observe(source, count_notification)?
+    defer observer.unsubscribe(mut app)
+    let subscription = app.subscribe<u64, AppTestSignal>(source, log_signal)?
+    let outcome = try {
+        app.update { outer =>
+            outer.update_entity(source) { _, cx =>
+                cx.notify()?
+                cx.emit(AppTestSignal { value: 5 })?
+                cx.emit(77u64)?
+            }?
+            outer.notify(unrelated)?
+            assert outer.get_global<TestLog>()?.items.is_empty()
+            outer.emit(source, AppTestSignal { value: 9 })?
+        }?
+        assert app.get_global<TestLog>()?.items == [100u64, 5, 9]
+    }
+    assert subscription.unsubscribe(mut app)
+    outcome?
+    app.emit(source, AppTestSignal { value: 10 })?
+    assert app.get_global<TestLog>()?.items == [100u64, 5, 9]
+}
+
+test "release discards observers and effects associated with the old generation" {
+    let app = App.new()
+    defer app.close()
+    let source = app.new_entity(0u64)?
+    app.set_global(TestLog { items: [] })?
+    let observer = app.observe(source, count_notification)?
+    let outcome = try {
+        app.update { outer =>
+            outer.notify(source)?
+            outer.emit(source, AppTestSignal { value: 5 })?
+            outer.release(source)?
+            let replacement = outer.new_entity(1u64)?
+            assert replacement.id().slot == source.id().slot
+            outer.notify(replacement)?
+        }?
+    }
+    assert !observer.unsubscribe(mut app)
+    outcome?
+    assert app.get_global<TestLog>()?.items.is_empty()
+    assert (try { app.notify(source)? }) is .Err(.MissingEntity)
+}
+
+test "globals handle missing keys, replacement, type checking and re-entrant access" {
+    let app = App.new()
+    defer app.close()
+    assert (try { app.get_global<TestLog>()? }) is .Err(.MissingGlobal)
+    app.set_global(TestLog { items: [1] })?
+    assert (try { app.set_global(WrongGlobal { text: "no" })? }) is .Err(.GlobalTypeMismatch)
+    assert (try { app.get_global<WrongGlobal>()? }) is .Err(.GlobalTypeMismatch)
+    app.set_global(TestLog { items: [2] })?
+    let updated = app.update_global<TestLog, u64> { log, cx =>
+        assert (try { cx.get_global<TestLog>()? }) is .Err(.GlobalLeased)
+        assert (try { cx.set_global(TestLog { items: [] })? }) is .Err(.GlobalLeased)
+        log.items.push(3)
+        log.items.len()
+    }?
+    assert updated == 2
+    assert app.get_global<TestLog>()?.items == [2u64, 3]
+}

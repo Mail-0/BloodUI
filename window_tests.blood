@@ -1,0 +1,101 @@
+namespace bloodui
+
+priv fn window_options(w: f32, h: f32) -> WindowOptions {
+    let bounds = Bounds.new(point(px(2.0), px(3.0)), size(px(w), px(h)))
+    WindowOptions { bounds: .Windowed { bounds }, title: "Headless window", scale_factor: 2.0 }
+}
+
+test "headless layer handles window lifecycle without native dependencies" {
+    provide { HeadlessHost } {
+        let options = window_options(640.0, 480.0)
+        let id = WindowId { value: 12 }
+        let window = PlatformHost.open(id, options)?
+        assert window.id() == id
+        assert window.title() == "Headless window"
+        assert window.scale_factor() == 2.0
+        assert window.viewport_size() == size(px(640.0), px(480.0))
+        assert window.is_dirty() && window.frame_count() == 0
+        assert PlatformHost.refresh(mut window)
+        assert !PlatformHost.refresh(mut window)
+        assert window.frame_count() == 1
+        assert !PlatformHost.resize(mut window, size(px(640.0), px(480.0)))?
+        assert PlatformHost.resize(mut window, size(px(800.0), px(600.0)))?
+        assert window.bounds().bounds().origin() == point(px(2.0), px(3.0))
+        assert window.is_dirty() && window.frame_count() == 1
+        assert PlatformHost.refresh(mut window)
+        assert window.frame_count() == 2
+        assert window.set_scale_factor(1.5)?
+        assert window.is_dirty()
+        assert !window.set_scale_factor(1.5)?
+        window.set_title("Updated title")
+        assert window.title() == "Updated title"
+    }
+}
+
+test "invalid geometry and missing windows leave the headless harness unchanged" {
+    let cx = TestAppContext.new()
+    defer cx.close()
+    let missing = WindowId { value: 42 }
+    assert cx.refresh_windows() == 0
+    assert cx.window(missing).is_none()
+    assert (try { cx.refresh_window(missing)? }) is .Err(.MissingWindow)
+    assert (try { cx.invalidate_window(missing)? }) is .Err(.MissingWindow)
+    assert (try { cx.resize_window(missing, size(px(1.0), px(1.0)))? }) is .Err(.MissingWindow)
+    assert (try { cx.open_window(window_options(-1.0, 100.0))? }) is .Err(.InvalidViewport)
+    let invalid_scale = window_options(100.0, 100.0)
+    invalid_scale.scale_factor = 0.0
+    assert (try { cx.open_window(invalid_scale)? }) is .Err(.InvalidScale)
+    let valid = cx.open_window(window_options(0.0, 0.0))?
+    assert valid.value == 0
+    assert (try { cx.resize_window(valid, size(px(1.0), px(-1.0)))? }) is .Err(.InvalidViewport)
+    let .Some(window) = cx.window(valid) else { assert false; return }
+    assert window.viewport_size() == size(px(0.0), px(0.0))
+}
+
+@derive(Copy)
+priv struct TestPresentation { priv notifications: u64, priv last_event: u64 }
+impl Global for TestPresentation { fn key() -> str { "bloodui.tests.presentation" } }
+
+priv fn observe_presentation(mut app: App, _: EntityId) {
+    let _ = app.update_global<TestPresentation, ()> { state, _ => state.notifications += 1 } ?? ()
+}
+
+priv fn handle_presentation(mut app: App, event: Event) {
+    if event.read<u64>() is .Some(value) {
+        let _ = app.update_global<TestPresentation, ()> { state, _ => state.last_event = value } ?? ()
+    }
+}
+
+test "test app drives entities, notifications, events and independent headless frames end to end" {
+    let cx = TestAppContext.new()
+    defer cx.close()
+    let left = cx.open_window(window_options(640.0, 480.0))?
+    let right = cx.open_window(window_options(320.0, 200.0))?
+    assert left != right
+    assert cx.refresh_windows() == 2
+    assert cx.refresh_windows() == 0
+    cx.app.set_global(TestPresentation { notifications: 0, last_event: 0 })?
+    let entity = cx.app.new_entity(10u64)?
+    let observer = cx.app.observe(entity, observe_presentation)?
+    defer observer.unsubscribe(mut cx.app)
+    let subscription = cx.app.subscribe<u64, u64>(entity, handle_presentation)?
+    defer subscription.unsubscribe(mut cx.app)
+    cx.app.update_entity(entity) { value, ecx =>
+        value += 2
+        ecx.notify()?
+        ecx.emit(value)?
+    }?
+    assert cx.app.read(entity) { value => value }? == 12
+    let state = cx.app.get_global<TestPresentation>()?
+    assert state.notifications == 1 && state.last_event == 12
+    cx.invalidate_window(left)?
+    cx.invalidate_window(left)?
+    assert cx.refresh_windows() == 1
+    assert cx.resize_window(right, size(px(400.0), px(300.0)))?
+    assert cx.refresh_window(right)?
+    let .Some(left_window) = cx.window(left) else { assert false; return }
+    let .Some(right_window) = cx.window(right) else { assert false; return }
+    assert left_window.frame_count() == 2 && !left_window.is_dirty()
+    assert right_window.frame_count() == 2 && !right_window.is_dirty()
+    assert right_window.viewport_size() == size(px(400.0), px(300.0))
+}
