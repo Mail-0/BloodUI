@@ -136,10 +136,6 @@ priv fn shape_element_text(move content: str, font: Font, font_size: Pixels, und
         return (.Inline { content, lines: [] }, size(0.0, 0.0), size(0.0, 0.0))
     }
     if !content.contains("\n") {
-        if system.hook.is_none() && !system.fonts.is_empty() {
-            let hit = shape_single_run_cached(mut system, move content, font, font_size, underline)
-            return (.Cached { line_id: hit.line_id }, size(hit.min_width, hit.height), size(hit.max_width, hit.height))
-        }
         let runs: Vec<FontRun> = [FontRun { len: content.len(), font: font.clone(), underline }]
         let lines: Vec<ShapedLine> = [system.shape_line(content, font_size, runs)]
         let (min, max) = lines_intrinsic(lines)
