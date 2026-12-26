@@ -59,6 +59,8 @@ pub struct LayoutStyle {
     pub inset: Edges<Length> = Edges { top: .Auto, right: .Auto, bottom: .Auto, left: .Auto }
     pub grid_cols: u64 = 1
     pub grid_rows: u64 = 0
+    pub grid_column_start: Option<u64> = .None
+    pub grid_row_start: Option<u64> = .None
     pub col_span: u64 = 1
     pub row_span: u64 = 1
     pub grid_column_tracks: Vec<GridTrack> = []
@@ -694,9 +696,9 @@ priv fn flex_plan(
     Plan { extent, items: placements }
 }
 
-@derive(Copy)
 priv struct GridItem {
     priv id: LayoutId
+    priv sequence: u64
     priv col: u64
     priv row: u64
     priv cols: u64
@@ -739,6 +741,18 @@ priv fn solve_tracks(
             let space = dimension(item.extent, columns) + dimension(edge_size(item.margin), columns)
             let used = axis_track_total(values, at, span, gap)
             if used >= space { continue }
+            let fraction_weight: f32 = 0.0
+            for i in at..(at + span) {
+                if track_at(tracks, i, columns) is .Fraction(factor) && factor > 0.0 { fraction_weight += factor }
+            }
+            if fraction_weight > 0.0 {
+                for i in at..(at + span) {
+                    if track_at(tracks, i, columns) is .Fraction(factor) && factor > 0.0 {
+                        values[i] += (space - used) * (factor / fraction_weight)
+                    }
+                }
+                continue
+            }
             let expandable: u64 = 0
             for i in at..(at + span) {
                 if !(track_at(tracks, i, columns) is .Fixed(_)) { expandable += 1 }
@@ -793,27 +807,50 @@ priv fn grid_plan(tree: LayoutTree, id: LayoutId, inner: Size<Option<f32>>, avai
     let style = node.style
     let columns = std.num.max(1, std.num.max(style.grid_cols, style.grid_column_tracks.len()))
     let rows = std.num.max(style.grid_rows, style.grid_row_tracks.len())
+    for child in node.children {
+        let item = tree.nodes[child.value].style
+        if item.display == .None || item.position == .Absolute { continue }
+        let start = grid_start(item.grid_column_start)
+        columns = std.num.max(columns, (start ?? 0) + std.num.max(1, item.col_span))
+    }
     let gap = gaps(style, inner, tree.rem_size)
     let items: Vec<GridItem> = []
     let col: u64 = 0
     let row: u64 = 0
-    for child in node.children {
-        let item = tree.nodes[child.value].style
-        if item.display == .None || item.position == .Absolute { continue }
-        let cols = std.num.min(columns, std.num.max(1, item.col_span))
-        let span = std.num.max(1, item.row_span)
-        while true {
-            if col > columns - cols {
-                col = 0
-                row += 1
+    for phase in 0..3 {
+        for sequence in 0..node.children.len() {
+            let child = node.children[sequence]
+            let item = tree.nodes[child.value].style
+            if item.display == .None || item.position == .Absolute { continue }
+            let fixed_col = grid_start(item.grid_column_start)
+            let fixed_row = grid_start(item.grid_row_start)
+            let kind = if fixed_row.is_some() { if fixed_col.is_some() { 0 } else { 1 } } else { 2 }
+            if phase != kind { continue }
+            let cols = std.num.min(columns, std.num.max(1, item.col_span))
+            let span = std.num.max(1, item.row_span)
+            let x = fixed_col ?? if phase == 2 { col } else { 0 }
+            let y = fixed_row ?? row
+            if phase == 1 {
+                while !free_cells(items, x, y, cols, span) { x += 1 }
+                columns = std.num.max(columns, x + cols)
+            } else if phase == 2 {
+                if fixed_col.is_some() {
+                    if x < col { y += 1 }
+                    while !free_cells(items, x, y, cols, span) { y += 1 }
+                } else {
+                    while true {
+                        if x > columns - cols { x = 0; y += 1 }
+                        if free_cells(items, x, y, cols, span) { break }
+                        x += 1
+                    }
+                }
+                col = x + cols
+                row = y
             }
-            if free_cells(items, col, row, cols, span) { break }
-            col += 1
+            let intrinsic = measure(tree, child, no_forced_size(), no_forced_size(), available)
+            items.push(GridItem { id: child, sequence, col: x, row: y, cols, rows: span, extent: intrinsic, margin: resolved_edges(item.margin, .None, tree.rem_size) })
+            rows = std.num.max(rows, y + span)
         }
-        let intrinsic = measure(tree, child, no_forced_size(), no_forced_size(), available)
-        items.push(GridItem { id: child, col, row, cols, rows: span, extent: intrinsic, margin: resolved_edges(item.margin, .None, tree.rem_size) })
-        col += cols
-        rows = std.num.max(rows, row + span)
     }
     let widths = solve_tracks(style.grid_column_tracks, columns, items, gap.width, inner.width, tree.rem_size, true)
     for item in mut items {
@@ -840,6 +877,7 @@ priv fn grid_plan(tree: LayoutTree, id: LayoutId, inner: Size<Option<f32>>, avai
     let extent = size(axis_track_total(widths, 0, columns, gap.width), axis_track_total(heights, 0, rows, gap.height))
     let placements: Vec<Placement> = []
     if !place { return Plan { extent, items: placements } }
+    items.sort_by_key { item => item.sequence }
     for item in items {
         let child = tree.nodes[item.id.value].style
         let cell_w = axis_track_total(widths, item.col, item.cols, gap.width)
@@ -858,4 +896,8 @@ priv fn grid_plan(tree: LayoutTree, id: LayoutId, inner: Size<Option<f32>>, avai
             extent: size(width, height), basis })
     }
     Plan { extent, items: placements }
+}
+
+priv fn grid_start(line: Option<u64>) -> Option<u64> {
+    if line is .Some(n) && n > 0 { .Some(n - 1) } else { .None }
 }

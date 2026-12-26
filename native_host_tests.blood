@@ -1,0 +1,96 @@
+namespace bloodui
+
+priv fn native_test_bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+    Bounds.new(point(px(x), px(y)), size(px(w), px(h)))
+}
+
+test "native frame compiles scene lanes and deduplicates intersected clips" {
+    let scene = Scene.new()
+    let bounds = native_test_bounds(0.0, 0.0, 32.0, 32.0)
+    let tint = rgba(0xFF000080)
+    scene.push_content_mask(bounds)
+    scene.push_content_mask(native_test_bounds(8.0, 4.0, 40.0, 20.0))
+    scene.insert_shadow(Shadow { bounds, color: rgb(0x000000), blur_radius: px(4.0), corner_radius: px(4.0) })
+    scene.insert_quad(Quad { bounds, background: .Some(tint), corner_radii: Corners.all(px(6.0)) })
+    scene.insert_underline(Underline { bounds, color: tint, thickness: px(2.0) })
+    let o = point(0.0f32, 0.0f32)
+    scene.insert_path(Path { bounds, vertices: [
+        PathVertex { position: point(px(8.0), px(4.0)), uv: o, color: tint },
+        PathVertex { position: point(px(16.0), px(4.0)), uv: o, color: tint },
+        PathVertex { position: point(px(8.0), px(16.0)), uv: o, color: tint },
+    ] })
+    scene.insert_polychrome_sprite(PolychromeSprite { bounds, tile: AtlasTileId { texture_id: 13, tile_id: 0 }, opacity: 0.5 })
+    scene.insert_monochrome_sprite(MonochromeSprite { bounds, tile: AtlasTileId { texture_id: 21, tile_id: 0 }, color: tint })
+    scene.insert_text_run(TextRun { bounds, text: "é", font_size: px(24.0), color: tint })
+    scene.insert_text_run(TextRun { bounds, text: "x", font_size: px(24.0), color: tint })
+
+    let frame = compile_frame(scene.finish(), 2.0)
+    assert frame.clips.len() == 1
+    assert std.simd.f32x4.to_array(frame.clips[0].rect) == [4.0f32, 2.0, 12.0, 10.0]
+    assert frame.quads.len() == 2 && frame.strokes.len() == 1 && frame.tris.len() == 1
+    assert std.simd.f16x4.to_array(frame.quads[0].shadow)[0].to_f32() == 2.0
+    assert std.simd.f16x4.to_array(frame.quads[1].radii)[0].to_f32() == 3.0
+    assert (frame.quads[1].flags & ui.engine.QUAD_CLIP_INDEX) != 0
+    assert std.simd.u32x4.to_array(frame.strokes[0].meta)[0] == 0
+    assert std.simd.u32x4.to_array(frame.tris[0].meta)[0] == 0
+    assert std.simd.f32x2.to_array(frame.tris[0].a) == [4.0f32, 2.0]
+    assert frame.images.len() == 2 && frame.images[0].image == 13 && frame.images[1].image == 21
+    assert std.simd.f16x4.to_array(frame.images[0].tint)[3].to_f32() == 0.5
+    assert std.simd.f16x4.to_array(frame.images[1].tint)[1].to_f32() == 0.0
+    assert frame.runs.len() == 2 && frame.icons.is_empty()
+    assert frame.runs[0].byte_off == 0 && frame.runs[0].byte_len == 2 && frame.runs[0].size_milli == 192
+    assert frame.runs[1].byte_off == 2 && frame.runs[1].byte_len == 1
+    assert std.text.from_utf8_lossy(frame.text_bytes.view_of()) == "éx"
+}
+
+test "native frame omits incomplete triangles and empty runs" {
+    let empty = compile_frame([], 0.0)
+    assert empty.quads.is_empty() && empty.clips.is_empty() && empty.text_bytes.is_empty()
+    let bounds = native_test_bounds(0.0, 0.0, 16.0, 16.0)
+    let frame = compile_frame([.Paths([Path { bounds, vertices: [] }]), .TextRuns([
+        TextRun { bounds, text: "", font_size: px(12.0), color: rgb(0) },
+    ])], 1.0)
+    assert frame.tris.is_empty() && frame.runs.is_empty() && frame.text_bytes.is_empty()
+}
+
+test "native frame renders element text as host runs without placeholder glyph images" {
+    let bounds = native_test_bounds(0.0, 0.0, 100.0, 60.0)
+    let window = Window.new(WindowId { value: 1 }, WindowOptions { bounds: .Windowed { bounds }, title: "native text" })?
+    window.scene.native_text = true
+    let painted = window.render(text("café").underline())?
+    let frame = compile_frame(painted.batches, 1.0)
+    assert frame.runs.len() == 1 && frame.strokes.len() == 1 && frame.images.is_empty()
+    assert std.text.from_utf8_lossy(frame.text_bytes.view_of()) == "café"
+}
+
+priv fn native_test_event(kind: u32, mods: u32, a: i32, b: i32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind, mods, a, b, t_ns: 0 }
+}
+
+test "native event translation maps pointer, wheel and resize from sixteenths of a point" {
+    let .Some(.Mouse(.Down(down))) = translate_host_event(native_test_event(ui.engine.EV_DOWN, 2, 32, 64), 2.0) else { assert false; return }
+    assert down.position == point(px(4.0), px(8.0)) && down.button == .Left && down.modifiers.shift
+    let .Some(.Mouse(.Up(up))) = translate_host_event(native_test_event(ui.engine.EV_UP, 0, 16, 48), 1.0) else { assert false; return }
+    assert up.position == point(px(1.0), px(3.0)) && up.button == .Left
+    let .Some(.Mouse(.Move(movement))) = translate_host_event(native_test_event(ui.engine.EV_MOVE, 0, -16, 48), 1.0) else { assert false; return }
+    assert movement.position == point(px(-1.0), px(3.0)) && movement.pressed_button.is_none()
+    let .Some(.Mouse(.Scroll(scroll))) = translate_host_event(native_test_event(ui.engine.EV_SCROLL, 4, 8, -32), 2.0) else { assert false; return }
+    assert scroll.delta == point(px(-1.0), px(4.0)) && scroll.modifiers.alt
+    let .Some(.Resize(extent)) = translate_host_event(native_test_event(ui.engine.EV_RESIZE, 0, 160, 320), 2.0) else { assert false; return }
+    assert extent == size(px(20.0), px(40.0))
+    assert translate_host_event(native_test_event(ui.engine.EV_RESIZE, 0, -1, 320), 1.0).is_none()
+}
+
+test "native event translation maps keyboard, focus and close and ignores unsupported events" {
+    let .Some(.KeyDown(down)) = translate_host_event(native_test_event(ui.engine.EV_KEY, ui.engine.MOD_REPEAT | 2, 65, 0), 1.0) else { assert false; return }
+    assert down.is_held && down.keystroke.key == "a" && down.keystroke.key_char == .Some("A") && down.keystroke.modifiers.shift
+    let .Some(.KeyDown(typed)) = translate_host_event(native_test_event(ui.engine.EV_TEXT, 4, 0, 233), 1.0) else { assert false; return }
+    assert typed.keystroke.key_char == .Some("é") && typed.keystroke.modifiers.alt
+    let .Some(.KeyUp(up)) = translate_host_event(native_test_event(ui.engine.EV_KEY_UP, 1, 63234, 0), 1.0) else { assert false; return }
+    assert up.keystroke.key == "left" && up.keystroke.modifiers.platform
+    assert translate_host_event(native_test_event(ui.engine.EV_FOCUS, 0, 0, 0), 1.0) is .Some(.Focus(true))
+    assert translate_host_event(native_test_event(ui.engine.EV_BLUR, 0, 0, 0), 1.0) is .Some(.Focus(false))
+    assert translate_host_event(native_test_event(ui.engine.EV_QUIT, 0, 0, 0), 1.0) is .Some(.Close)
+    assert translate_host_event(native_test_event(ui.engine.EV_TICK, 0, 0, 0), 1.0).is_none()
+    assert translate_host_event(native_test_event(ui.engine.EV_KEY, 0, 0xD800, 0), 1.0).is_none()
+}

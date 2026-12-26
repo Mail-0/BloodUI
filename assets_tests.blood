@@ -1,0 +1,24 @@
+namespace bloodui
+
+test "native assets decode real PPM pixels into straight RGBA8" {
+    let encoded = std.bytes.of_str("P3\n2 1\n255\n255 0 0  0 128 255\n")
+    let bitmap = decode_image_bytes(encoded.view_of())?
+    assert bitmap.width == 2 && bitmap.height == 1
+    assert bitmap.pixels == [255u8, 0, 0, 255, 0, 128, 255, 255]
+}
+
+test "native assets rasterize SVG rectangles into straight RGBA8" {
+    let source = "<svg xmlns='http://www.w3.org/2000/svg' width='2' height='1'><rect width='1' height='1' fill='#00ff00' fill-opacity='0.5'/></svg>"
+    let bitmap = rasterize_svg_bytes(source, 2, 1)?
+    assert bitmap.width == 2 && bitmap.height == 1
+    assert bitmap.pixels == [0u8, 255, 0, 128, 0, 0, 0, 0]
+}
+
+test "native assets reject empty and malformed source data" {
+    let invalid = std.bytes.of_str("P6\n1 1\n255\n")
+    let empty_image = try { let _ = decode_image_bytes([])?; false } catch { AssetError.InvalidImage => true, _ => assert false }
+    let bad_image = try { let _ = decode_image_bytes(invalid.view_of())?; false } catch { AssetError.InvalidImage => true, _ => assert false }
+    let empty_svg = try { let _ = rasterize_svg_bytes("", 2, 2)?; false } catch { AssetError.InvalidSvg => true, _ => assert false }
+    let bad_svg = try { let _ = rasterize_svg_bytes("<html/>", 2, 2)?; false } catch { AssetError.InvalidSvg => true, _ => assert false }
+    assert empty_image && bad_image && empty_svg && bad_svg
+}

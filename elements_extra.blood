@@ -44,11 +44,15 @@ pub fn ObjectFit.bounds(fit: ObjectFit, target: Bounds<Pixels>, intrinsic: Size<
 @derive(Copy)
 pub struct SpriteAsset { pub tile: AtlasTileId, pub intrinsic_size: Size<Pixels> }
 
-pub struct SpriteAtlas { priv assets: Map<str, SpriteAsset> }
+pub struct SpriteAtlas {
+    priv assets: Map<str, SpriteAsset>
+    priv native_images: Map<str, u64>
+}
 
-pub fn SpriteAtlas.new() -> SpriteAtlas { SpriteAtlas { assets: Map.new() } }
+pub fn SpriteAtlas.new() -> SpriteAtlas { SpriteAtlas { assets: Map.new(), native_images: Map.new() } }
 
 pub fn SpriteAtlas.register(mut atlas: SpriteAtlas, move source_key: str, asset: SpriteAsset) {
+    let _ = atlas.native_images.remove(source_key)
     atlas.assets.insert(move source_key, asset)
 }
 
@@ -170,7 +174,7 @@ priv fn paint_extra(extra: ExtraPaint, bounds: Bounds<Pixels>, text_color: Rgba,
             let fitted = fit.bounds(bounds, asset.intrinsic_size)
             let order = scene.next_draw_order()
             let mask = ContentMask { bounds }
-            if monochrome {
+            if monochrome && atlas.native_images.lookup(source_key).is_none() {
                 scene.insert_monochrome_sprite(MonochromeSprite {
                     order, bounds: fitted, content_mask: .Some(mask), tile: asset.tile, color: tint ?? text_color, opacity
                 })

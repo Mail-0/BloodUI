@@ -78,6 +78,17 @@ pub struct Path {
     pub vertices: Vec<PathVertex>
 }
 
+pub struct TextRun {
+    pub order: u64 = 0
+    pub bounds: Bounds<Pixels>
+    pub content_mask: Option<ContentMask> = .None
+    pub text: str
+    pub font: Font = Font {}
+    pub font_size: Pixels
+    pub color: Rgba
+    pub opacity: f32 = 1.0
+}
+
 pub enum PrimitiveBatch {
     Quads(Vec<Quad>)
     Shadows(Vec<Shadow>)
@@ -85,6 +96,7 @@ pub enum PrimitiveBatch {
     MonochromeSprites { texture_id: u64, sprites: Vec<MonochromeSprite> }
     PolychromeSprites { texture_id: u64, sprites: Vec<PolychromeSprite> }
     Paths(Vec<Path>)
+    TextRuns(Vec<TextRun>)
 }
 
 priv enum ScenePrimitive {
@@ -94,6 +106,7 @@ priv enum ScenePrimitive {
     MonochromeSprite(MonochromeSprite)
     PolychromeSprite(PolychromeSprite)
     Path(Path)
+    Text(TextRun)
 }
 
 priv struct SceneEntry {
@@ -106,6 +119,7 @@ pub struct Scene {
     priv masks: Vec<ContentMask>
     priv entries: Vec<SceneEntry>
     priv order: u64
+    priv native_text: bool = false
 }
 
 pub fn Scene.new() -> Scene { Scene { masks: [], entries: [], order: 0 } }
@@ -204,6 +218,13 @@ pub fn Scene.insert_path(mut scene: Scene, move primitive: Path) {
     insert_primitive(mut scene, order, .Path(move primitive))
 }
 
+pub fn Scene.insert_text_run(mut scene: Scene, move primitive: TextRun) {
+    let .Some(mask) = clip_primitive(scene, primitive.bounds, primitive.content_mask) else { return }
+    primitive.content_mask = mask
+    let order = primitive.order
+    insert_primitive(mut scene, order, .Text(move primitive))
+}
+
 priv fn single_batch(primitive: ScenePrimitive) -> PrimitiveBatch {
     match primitive {
         .Quad(item) => .Quads([item.clone()])
@@ -212,6 +233,7 @@ priv fn single_batch(primitive: ScenePrimitive) -> PrimitiveBatch {
         .MonochromeSprite(item) => .MonochromeSprites { texture_id: item.tile.texture_id, sprites: [item.clone()] }
         .PolychromeSprite(item) => .PolychromeSprites { texture_id: item.tile.texture_id, sprites: [item.clone()] }
         .Path(item) => .Paths([item.clone()])
+        .Text(item) => .TextRuns([item.clone()])
     }
 }
 
@@ -275,6 +297,15 @@ priv fn append_batch(mut batches: Vec<PrimitiveBatch>, primitive: ScenePrimitive
                 other => { batches.push(move other); batches.push(.Paths([item.clone()])) }
             }
         }
+        .Text(item) => {
+            match move previous {
+                .TextRuns(items) => {
+                    items.push(item.clone())
+                    batches.push(.TextRuns(items))
+                }
+                other => { batches.push(move other); batches.push(.TextRuns([item.clone()])) }
+            }
+        }
     }
 }
 
@@ -310,6 +341,7 @@ priv fn paint_scene_callback(mut scene: Scene, bounds: Bounds<Pixels>, callback:
             .MonochromeSprite(item) => { item.order = order; scene.insert_monochrome_sprite(move item) }
             .PolychromeSprite(item) => { item.order = order; scene.insert_polychrome_sprite(move item) }
             .Path(item) => { item.order = order; scene.insert_path(move item) }
+            .Text(item) => { item.order = order; scene.insert_text_run(move item) }
         }
     }
 }

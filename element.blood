@@ -285,13 +285,26 @@ priv fn paint_text(shaped: ElementText, origin: Point<Pixels>, color: Rgba, opac
     for line in shaped.lines {
         let height = line.ascent.value + line.descent.value
         for run in line.runs {
+            if scene.native_text && !run.glyphs.is_empty() {
+                let first = run.glyphs[0]
+                let last = run.glyphs[run.glyphs.len() - 1]
+                if first.index <= last.index && last.index < line.text.len() && line.text.is_char_boundary(first.index) && line.text.is_char_boundary(last.index) {
+                    let end = last.index + std.text.decode_char(line.text, last.index).len
+                    let order = scene.next_draw_order()
+                    scene.insert_text_run(TextRun {
+                        order,
+                        bounds: Bounds.new(point(px(origin.x.value + first.position.x.value), px(y)), size(px(last.position.x.value + last.advance.value - first.position.x.value), px(height))),
+                        text: line.text[first.index..end].clone(), font: run.font.clone(), font_size: line.font_size, color, opacity
+                    })
+                }
+            }
             let start: Option<f32> = .None
             let end: f32 = 0.0
             for glyph in run.glyphs {
                 let x = origin.x.value + glyph.position.x.value
                 if start.is_none() { start = .Some(x) }
                 end = x + glyph.advance.value
-                if glyph.index < line.text.len() && text_break(line.text.byte(glyph.index)) { continue }
+                if scene.native_text || (glyph.index < line.text.len() && text_break(line.text.byte(glyph.index))) { continue }
                 let order = scene.next_draw_order()
                 scene.insert_monochrome_sprite(MonochromeSprite {
                     order, bounds: Bounds.new(point(px(x), px(y + glyph.position.y.value)), size(glyph.advance, px(height))),

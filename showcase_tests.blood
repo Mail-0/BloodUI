@@ -1,0 +1,135 @@
+namespace bloodui
+
+priv fn showcase_test_window(mut cx: TestAppContext) -> WindowId fails { WindowError } {
+    let bounds = Bounds.new(point(px(0.0), px(0.0)), size(px(400.0), px(300.0)))
+    let id = cx.open_window(WindowOptions { bounds: .Windowed { bounds }, title: "BloodUI showcase" })?
+    cx.update_window(id) { window => window.scene.native_text = true }?
+    id
+}
+
+priv fn showcase_center(frame: PaintFrame, name: str) -> Point<Pixels> {
+    for hitbox in frame.hitboxes {
+        if hitbox.element_id is .Some(id) && id.value == name {
+            let p = hitbox.bounds.origin()
+            let s = hitbox.bounds.size()
+            return point(px(p.x.value + s.width.value / 2.0), px(p.y.value + s.height.value / 2.0))
+        }
+    }
+    assert false
+    point(px(-1.0), px(-1.0))
+}
+
+priv fn showcase_text(frame: NativeFrame) -> str { std.text.from_utf8_lossy(frame.text_bytes.view_of()) }
+
+test "showcase counter routes clicks and keyboard actions into an entity and GPU text" {
+    let cx = TestAppContext.new()
+    defer cx.close()
+    let id = showcase_test_window(mut cx)?
+    let entity = CounterShowcase.mount(mut cx.app, mut cx.windows[id.value])?
+    let before = cx.render_window(id, CounterShowcase.view(cx.app.read(entity) { state => state }?))?
+    let (_, inc) = cx.simulate_click(id, showcase_center(before, "counter.increment"))?
+    assert inc.handled
+    assert cx.simulate_keystroke(id, "up")? is .Action(_)
+    assert cx.simulate_keystroke(id, "pageup")? is .Unmatched
+    let incremented = cx.render_window(id, CounterShowcase.view(cx.app.read(entity) { state => state }?))?
+    let frame = compile_frame(incremented.batches, 1.0)
+    assert frame.quads.len() >= 4 && frame.runs.len() >= 6 && showcase_text(frame).contains("Count: 2")
+    let (_, dec) = cx.simulate_click(id, showcase_center(incremented, "counter.decrement"))?
+    assert dec.handled && cx.app.read(entity) { state => state.count }? == 1
+    assert cx.simulate_keystroke(id, "escape")? is .Action(_)
+    let (_, reset) = cx.simulate_click(id, showcase_center(incremented, "counter.reset"))?
+    assert reset.handled && cx.app.read(entity) { state => state.count }? == 0
+}
+
+priv fn checklist_frame(mut cx: TestAppContext, id: WindowId, entity: Entity<ChecklistShowcase>) -> PaintFrame fails { AppError, FocusError, WindowError, LayoutError, ElementError } {
+    let state = cx.app.read(entity) { current => current.clone() }?
+    state.bind_items(mut cx.app, mut cx.windows[id.value])?
+    cx.render_window(id, state.view())?
+}
+
+test "showcase checklist adds focuses toggles filters and removes tasks before GPU submission" {
+    let cx = TestAppContext.new()
+    defer cx.close()
+    let id = showcase_test_window(mut cx)?
+    let state = ChecklistShowcase {}
+    assert state.add(" ").is_none() && !state.toggle(9) && !state.remove(9)
+    assert state.add("Review layout") == .Some(0)
+    let entity = ChecklistShowcase.mount(mut cx.app, mut cx.windows[id.value], move state)?
+    let first = checklist_frame(mut cx, id, entity)?
+    let (_, toggled) = cx.simulate_click(id, showcase_center(first, "checklist.toggle.0"))?
+    assert toggled.handled && cx.windows[id.value].focused().is_some()
+    assert cx.simulate_keystroke(id, "space")? is .Consumed
+    assert cx.app.read(entity) { state => state.counts() }? == ChecklistCounts { all: 1, active: 1, completed: 0 }
+    let (_, added) = cx.simulate_click(id, showcase_center(first, "checklist.add"))?
+    assert added.handled
+    let second = checklist_frame(mut cx, id, entity)?
+    let (_, checked) = cx.simulate_click(id, showcase_center(second, "checklist.toggle.1"))?
+    assert checked.handled
+    let (_, filtered) = cx.simulate_click(id, showcase_center(second, "checklist.completed"))?
+    assert filtered.handled
+    let completed = checklist_frame(mut cx, id, entity)?
+    let gpu = compile_frame(completed.batches, 1.0)
+    assert !gpu.quads.is_empty() && !gpu.runs.is_empty()
+    assert showcase_text(gpu).contains("[x] Task 2") && !showcase_text(gpu).contains("Review layout")
+    let (_, removed) = cx.simulate_click(id, showcase_center(completed, "checklist.remove.1"))?
+    assert removed.handled
+    let empty = checklist_frame(mut cx, id, entity)?
+    assert showcase_text(compile_frame(empty.batches, 1.0)).contains("No tasks in this view")
+}
+
+test "showcase virtual list materializes only its current 10000-row window and compiles it to GPU lanes" {
+    let cx = TestAppContext.new()
+    defer cx.close()
+    let id = showcase_test_window(mut cx)?
+    let state = VirtualListShowcase.new(size(px(200.0), px(72.0)))
+    let before = cx.render_window(id, state.view())?
+    assert state.visible_range() == VisibleRange { start: 0, end: 3 }
+    assert before.hitboxes.len() == 3 && before.hitboxes[0].element_id == .Some(ElementId.new("virtual.row.0"))
+    let scroll = cx.simulate_scroll(id, ScrollWheelEvent { position: point(px(5.0), px(5.0)), delta: point(px(0.0), px(245.0)) })?
+    let .Scroll(wheel) = scroll.event else { assert false; return }
+    assert scroll.target.is_some() && state.scroll(wheel)
+    assert state.scroll_handle().offset().y == px(245.0)
+    assert state.visible_range() == VisibleRange { start: 10, end: 14 }
+    let after = cx.render_window(id, state.view())?
+    assert after.hitboxes.len() == 4 && after.hitboxes[0].element_id == .Some(ElementId.new("virtual.row.10"))
+    let gpu = compile_frame(after.batches, 1.0)
+    assert gpu.quads.len() == 4 && gpu.runs.len() == 4 && !gpu.clips.is_empty()
+    assert showcase_text(gpu).contains("Row 11") && showcase_text(gpu).contains("Row 14")
+    let empty = VirtualListShowcase.new(size(px(200.0), px(0.0)))
+    assert cx.render_window(id, empty.view())?.batches.is_empty()
+}
+
+test "showcase popover animates an anchored overlay with decoded image and SVG lanes" {
+    let cx = TestAppContext.new()
+    defer cx.close()
+    let id = showcase_test_window(mut cx)?
+    let ppm = std.bytes.of_str(POPOVER_PPM)
+    let photo = decode_image_bytes(ppm.view_of())?
+    let emblem = rasterize_svg_bytes(POPOVER_SVG, 24, 24)?
+    let bitmaps = [("popover.image", photo), ("popover.svg", emblem)]
+    let i: u64 = 0
+    for (key, bitmap) in bitmaps {
+        i += 1
+        cx.windows[id.value].register_sprite(key.clone(), SpriteAsset { tile: AtlasTileId { texture_id: i, tile_id: 0 },
+            intrinsic_size: size(px(bitmap.width.to_f32()), px(bitmap.height.to_f32())) })
+        cx.windows[id.value].sprite_atlas.native_images.insert(key.clone(), i)
+    }
+    let clock = FakeClock {}
+    let state = PopoverAnimationShowcase { anchor: point(px(32.0), px(64.0)) }
+    assert compile_frame(cx.render_window(id, state.view(clock))?.batches, 1.0).images.is_empty()
+    state.toggle(clock)
+    clock.advance(100)
+    let mid = cx.render_window(id, state.view(clock))?
+    assert showcase_center(mid, "popover.card") == point(px(112.0), px(106.0))
+    let gpu = compile_frame(mid.batches, 1.0)
+    assert gpu.quads.len() == 2 && gpu.images.len() == 2 && gpu.runs.len() == 2
+    assert gpu.images[0].image == 1 && gpu.images[1].image == 2
+    assert std.simd.f16x4.to_array(gpu.images[1].tint)[3].to_f32() == 0.5
+    clock.advance(100)
+    let settled = cx.render_window(id, state.view(clock))?
+    assert showcase_center(settled, "popover.card") == point(px(112.0), px(100.0))
+    let final_gpu = compile_frame(settled.batches, 1.0)
+    assert std.simd.f16x4.to_array(final_gpu.images[1].tint)[3].to_f32() == 1.0
+    state.toggle(clock)
+    assert compile_frame(cx.render_window(id, state.view(clock))?.batches, 1.0).images.is_empty()
+}
