@@ -15,6 +15,7 @@ pub struct Hitbox {
     pub bounds: Bounds<Pixels>
     pub cursor: CursorStyle
     priv interaction: Vec<Interactivity> = []
+    priv layout_id: Option<LayoutId> = .None
 }
 
 pub enum PaintCommand {
@@ -964,6 +965,7 @@ priv struct RenderArena {
     priv overlays: Vec<DeferredArenaNode> = []
     priv overlay_sequence: u64 = 0
     priv painting_overlay: Option<LayoutId> = .None
+    priv pressed_hitbox: Option<Hitbox> = .None
 }
 
 priv fn RenderArena.new() -> RenderArena {
@@ -978,6 +980,7 @@ priv fn RenderArena.clear(mut arena: RenderArena) {
     arena.overlays.clear()
     arena.overlay_sequence = 0
     arena.painting_overlay = .None
+    arena.pressed_hitbox = .None
 }
 
 priv fn push_styled_text_arena_node(
@@ -1301,7 +1304,10 @@ priv fn render_arena_node(
             corner_radius: node.corner_radius, opacity: node.opacity, cursor: node.cursor
         }
         computed.layout.overflow = node.overflow
-        apply_state_styles(mut computed, interaction[0], placement.input, hitbox_id, intersect_bounds(bounds, clip))
+        let input = if arena.painting_overlay.is_some() {
+            overlay_input(arena, id, rare_idx, interaction[0], placement.input, hitbox_id)
+        } else { placement.input }
+        apply_state_styles(mut computed, interaction[0], input, hitbox_id, intersect_bounds(bounds, clip))
         node.background = computed.background
         node.border_color = computed.border_color
         node.text_color = computed.text_color
@@ -1323,7 +1329,8 @@ priv fn render_arena_node(
                 element_id: move elem_id,
                 bounds: hit_bounds,
                 cursor: node.cursor,
-                interaction: move interaction
+                interaction: move interaction,
+                layout_id: .Some(id)
             })
         }
     }
@@ -1742,6 +1749,23 @@ impl IntoUi for Deferred {
     }
 }
 
+priv fn overlay_input(
+    arena: RenderArena, id: LayoutId, rare: u32, interaction: Interactivity,
+    input: InteractionState, hitbox_id: HitboxId
+) -> InteractionState {
+    let active = false
+    if arena.pressed_hitbox is .Some(pressed) {
+        let element = arena.rare[rare.to_u64()].element_id
+        if pressed.element_id.is_some() {
+            active = pressed.element_id == element
+        } else if element.is_none() {
+            let focus = hitbox_focus(pressed)
+            active = if focus.is_some() { focus == interaction.focus } else { pressed.layout_id == .Some(id) }
+        }
+    }
+    InteractionState { pointer: input.pointer, focused: input.focused, pressed: if active { .Some(hitbox_id) } else { .None } }
+}
+
 priv fn collect_arena_overlays(
     id: LayoutId, tree: LayoutTree, mut arena: RenderArena, placement: PaintPlacement,
     inherited_color: Rgba, inherited_opacity: f32
@@ -1751,22 +1775,38 @@ priv fn collect_arena_overlays(
     let .Some(layout_bounds) = tree.bounds(id) else { fail .NotLaidOut }
     let origin = layout_bounds.origin()
     let translation = placement.translation
+    let clip = placement.clip
+    let bounds = Bounds.new(point(px(origin.x.value + translation.x.value), px(origin.y.value + translation.y.value)), layout_bounds.size())
     let rare = node.rare_idx
     if rare != ARENA_NONE {
         if arena.rare[rare.to_u64()].priority is .Some(priority) {
+            clip = placement.viewport
             let overlay_placement = PaintPlacement { clip: placement.viewport, viewport: placement.viewport, translation, input: placement.input }
             let sequence = arena.overlay_sequence
             arena.overlay_sequence += 1
             arena.overlays.push(DeferredArenaNode { priority, sequence, id, placement: overlay_placement, color: inherited_color, opacity: inherited_opacity })
         }
         if arena.rare[rare.to_u64()].anchor is .Some(anchor) {
-            let anchored_origin = anchor_bounds(anchor, layout_bounds.size(), placement.viewport).origin()
+            bounds = anchor_bounds(anchor, layout_bounds.size(), placement.viewport)
+            let anchored_origin = bounds.origin()
             translation = point(px(anchored_origin.x.value - origin.x.value), px(anchored_origin.y.value - origin.y.value))
         }
     }
-    let child_placement = PaintPlacement { clip: placement.clip, viewport: placement.viewport, translation, input: placement.input }
-    let color = node.text_color ?? inherited_color
-    let opacity = node.opacity * inherited_opacity
+    let style = Style { text_color: node.text_color, opacity: node.opacity }
+    style.layout.overflow = node.overflow
+    let border = layout_border(tree, id)
+    if rare != ARENA_NONE && arena.rare[rare.to_u64()].interaction.get_view(0) is .Some(interaction) {
+        let hitbox_id = HitboxId { value: 0 }
+        let input = overlay_input(arena, id, rare, interaction, placement.input, hitbox_id)
+        apply_state_styles(mut style, interaction, input, hitbox_id, intersect_bounds(bounds, clip))
+        border = state_border(style, border, bounds, tree)
+    }
+    let child_clip = if style.layout.overflow == .Visible { clip } else {
+        intersect_bounds(clip, bounds.inset_edges(pixel_edges(border))) ?? Bounds.new(bounds.origin(), size(px(0.0), px(0.0)))
+    }
+    let child_placement = PaintPlacement { clip: child_clip, viewport: placement.viewport, translation, input: placement.input }
+    let color = style.text_color ?? inherited_color
+    let opacity = style.opacity * inherited_opacity
     let child = tree.nodes[id.value].first_child
     while child != LAYOUT_NONE {
         collect_arena_overlays(LayoutId { value: child.to_u64() }, tree, mut arena, child_placement, color, opacity)?
@@ -1795,6 +1835,9 @@ priv fn finish_render_arena(mut window: Window, root_id: LayoutId) -> PaintFrame
     let hitboxes: Vec<Hitbox> = []
     let commands: Vec<PaintCommand> = []
     let placement = PaintPlacement { clip: viewport_bounds, viewport: viewport_bounds, translation: point(px(0.0), px(0.0)), input: interaction_state(window) }
+    if window.pressed is .Some(pressed) {
+        window.ui.arena.pressed_hitbox = window.hitboxes.get_cloned(pressed.value)
+    }
     window.scene.clear()
     window.scene.push_content_mask(viewport_bounds)
     render_arena_node(root_id, window.ui.tree, mut window.ui.arena, placement, rgb(0x000000), 1.0, mut hitboxes, mut commands, mut window.scene, window.sprite_atlas, mut window.ui.view_cache, mut window.ui.text_system)?

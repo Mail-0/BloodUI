@@ -173,6 +173,40 @@ test "a nested deferred element paints and hits below a higher priority parent" 
     assert quads[1].background == .Some(rgb(0x111111))
 }
 
+priv fn fading_overlay(handle: FocusHandle) -> Deferred {
+    deferred(div().size_full().bg(rgb(0x111111)).track_focus(handle)
+        .hover { move style => style.opacity(0.5) }
+        .active { move style => style.opacity(0.25) }
+        .child(deferred(div().size_full().bg(rgb(0x222222)).opacity(0.5)).with_priority(-5)))
+        .with_priority(10)
+}
+
+priv fn overlay_opacities(frame: PaintFrame) -> Vec<f32> {
+    let values: Vec<f32> = []
+    for command in frame.commands {
+        if command is .Quad { opacity, .. } { values.push(opacity) }
+    }
+    values
+}
+
+test "nested deferred overlays inherit parent hover and active opacity across priorities" {
+    let app = App.new()
+    defer app.close()
+    let window = extra_window(60.0, 60.0)?
+    let handle = window.add_focus(.None)?
+    let initial: Vec<f32> = [0.5, 1.0]
+    let hovered: Vec<f32> = [0.25, 0.5]
+    let active: Vec<f32> = [0.125, 0.25]
+    assert overlay_opacities(window.render(fading_overlay(handle))?).eq(initial)
+    let position = point(px(5.0), px(5.0))
+    let _ = window.dispatch_mouse(.Move(MouseMoveEvent { position }), mut app)
+    assert overlay_opacities(window.render(fading_overlay(handle))?).eq(hovered)
+    let _ = window.dispatch_mouse(.Down(MouseDownEvent { position, button: .Left }), mut app)
+    assert overlay_opacities(window.render(fading_overlay(handle))?).eq(active)
+    let _ = window.dispatch_mouse(.Up(MouseUpEvent { position, button: .Left }), mut app)
+    assert overlay_opacities(window.render(fading_overlay(handle))?).eq(hovered)
+}
+
 priv fn extra_quad(bounds: Bounds<Pixels>, mut scene: Scene) {
     scene.insert_quad(Quad { bounds, background: .Some(rgb(0x1144AA)) })
 }
