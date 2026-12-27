@@ -474,6 +474,10 @@ priv fn cabi_native_mouse(kind: u32, detail: u32, position: Point<Pixels>, mods:
     CabiQueuedEvent { event: CabiEvent { kind, detail, modifiers: cabi_modifiers(mods), x: position.x.value, y: position.y.value }, key: "" }
 }
 
+priv fn cabi_mouse_button(button: MouseButton) -> u32 {
+    match button { .Left => 1, .Right => 2, .Middle => 3 }
+}
+
 priv fn cabi_native_key(kind: u32, detail: u32, stroke: Keystroke) -> CabiQueuedEvent {
     CabiQueuedEvent { event: CabiEvent { kind, detail, modifiers: cabi_modifiers(stroke.modifiers), key_len: stroke.key.len() }, key: stroke.key.clone() }
 }
@@ -485,8 +489,8 @@ priv fn cabi_poll_native(host: u64, scale: f32, wait_ms: u64) -> Vec<CabiQueuedE
     for i in 0..std.num.min(count, raw.len()) {
         let .Some(event) = translate_host_event(raw[i], scale) else { continue }
         match move event {
-            .Mouse(.Down(down)) => events.push(cabi_native_mouse(1, 1, down.position, down.modifiers)),
-            .Mouse(.Up(up)) => events.push(cabi_native_mouse(2, 1, up.position, up.modifiers)),
+            .Mouse(.Down(down)) => events.push(cabi_native_mouse(1, cabi_mouse_button(down.button), down.position, down.modifiers)),
+            .Mouse(.Up(up)) => events.push(cabi_native_mouse(2, cabi_mouse_button(up.button), up.position, up.modifiers)),
             .Mouse(.Move(movement)) => events.push(cabi_native_mouse(3, 0, movement.position, movement.modifiers)),
             .KeyDown(down) => events.push(cabi_native_key(4, if down.is_held { 1 } else { 0 }, down.keystroke)),
             .KeyUp(up) => events.push(cabi_native_key(5, 0, up.keystroke)),

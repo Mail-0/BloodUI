@@ -71,6 +71,13 @@ test "native event translation maps pointer, wheel and resize from sixteenths of
     let .Some(.Mouse(.Down(down))) = translate_host_event(native_test_event(ui.engine.EV_DOWN, 2, 32, 64), 2.0) else { assert false; return }
     assert down.position == point(px(4.0), px(8.0)) && down.button == .Left && down.modifiers.shift
     let .Some(.Mouse(.Up(up))) = translate_host_event(native_test_event(ui.engine.EV_UP, 0, 16, 48), 1.0) else { assert false; return }
+    for (bits, button) in [(0u32, MouseButton.Left), (1u32, MouseButton.Right), (2u32, MouseButton.Middle)] {
+        let mods = (bits << ui.engine.BUTTON_SHIFT) | 2u32
+        let .Some(.Mouse(.Down(press))) = translate_host_event(native_test_event(ui.engine.EV_DOWN, mods, 32, 64), 1.0) else { assert false; return }
+        let .Some(.Mouse(.Up(release))) = translate_host_event(native_test_event(ui.engine.EV_UP, mods, 32, 64), 1.0) else { assert false; return }
+        assert press.button == button && release.button == button
+        assert press.modifiers.shift && release.modifiers.shift
+    }
     assert up.position == point(px(1.0), px(3.0)) && up.button == .Left
     let .Some(.Mouse(.Move(movement))) = translate_host_event(native_test_event(ui.engine.EV_MOVE, 0, -16, 48), 1.0) else { assert false; return }
     assert movement.position == point(px(-1.0), px(3.0)) && movement.pressed_button.is_none()

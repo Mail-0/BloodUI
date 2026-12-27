@@ -392,13 +392,17 @@ priv fn native_key(code: i32, modifiers: Modifiers) -> Option<Keystroke> {
     .Some(Keystroke { key: normalized, modifiers, key_char })
 }
 
+priv fn native_host_button(mods: u32) -> MouseButton {
+    match ui.engine.button_from_mods(mods) { .Left => .Left, .Right => .Right, .Middle => .Middle }
+}
+
 pub fn translate_host_event(ev: ui.engine.HostEvent, scale_factor: f32, ime_text: str = "") -> Option<NativeEvent> {
     let scale = native_scale(scale_factor) / 16.0
     let mods = ui.engine.mac_mods(ev.mods)
     let modifiers = Modifiers { control: mods.ctrl, platform: mods.cmd, alt: mods.opt, shift: mods.shift }
     match ev.kind {
-        ui.engine.EV_DOWN => .Some(.Mouse(.Down(MouseDownEvent { position: native_host_point(ev, scale), modifiers, button: .Left })))
-        ui.engine.EV_UP => .Some(.Mouse(.Up(MouseUpEvent { position: native_host_point(ev, scale), modifiers, button: .Left })))
+        ui.engine.EV_DOWN => .Some(.Mouse(.Down(MouseDownEvent { position: native_host_point(ev, scale), modifiers, button: native_host_button(ev.mods) })))
+        ui.engine.EV_UP => .Some(.Mouse(.Up(MouseUpEvent { position: native_host_point(ev, scale), modifiers, button: native_host_button(ev.mods) })))
         ui.engine.EV_MOVE => .Some(.Mouse(.Move(MouseMoveEvent { position: native_host_point(ev, scale), modifiers })))
         ui.engine.EV_SCROLL => .Some(.Mouse(.Scroll(ScrollWheelEvent {
             position: point(px(0.0), px(0.0)), delta: native_host_point(ev, -scale), modifiers
