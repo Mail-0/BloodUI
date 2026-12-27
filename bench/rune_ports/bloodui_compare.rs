@@ -163,6 +163,7 @@ fn dashboard_view(s: &DashboardState, _: &mut Cx<DashboardState>) -> El {
     let rows = s.rows.iter().map(|r| {
         let active = s.hovered == Some(r.id) || s.selected == Some(r.id);
         let fill = if active { hex(0xF5F5FF) } else { hex(0xFFFFFF) };
+        let row_id = r.id;
         row()
             .key(r.row_key.as_str())
             .w_full()
@@ -173,6 +174,9 @@ fn dashboard_view(s: &DashboardState, _: &mut Cx<DashboardState>) -> El {
             .clip_x().clip_y()
             .fill(fill)
             .border(1.0, hex(0xEEEEEE))
+            .on_press(move |s: &mut DashboardState| {
+                s.selected = Some(row_id);
+            })
             .child(
                 el().w(120.0)
                     .child(text(r.number.as_str()).font(base_style).color(hex(0x777777))),
@@ -232,6 +236,15 @@ fn dashboard_view(s: &DashboardState, _: &mut Cx<DashboardState>) -> El {
         .h_full()
         .clip_x().clip_y()
         .fill(hex(0xF8FAFC))
+        .on_pointer_move(|s: &mut DashboardState, p| {
+            s.hovered = s.row_at(p.y);
+        })
+        .on_wheel(|s: &mut DashboardState, w, _| {
+            if !s.scroll_by(w.dy) {
+                s.scroll_y = 0.0;
+            }
+            true
+        })
         .child(content)
 }
 
@@ -249,24 +262,27 @@ fn run_dashboard(name: &str, rows: usize, scenario: DashScenario, runs: usize) {
     let (med, p95) = measure_median_ms(3, runs, |tick| {
         let step = tick + 1;
         let y_pos = DASHBOARD_HEADER_HEIGHT + (2 + step % 2) as f32 * DASHBOARD_ROW_HEIGHT + 22.0;
-        let dy = if (step / 4) % 2 == 0 { 10.0 } else { -10.0 };
+        let dy = if (step / 4) % 2 == 0 { -10.0 } else { 10.0 };
         match scenario {
-            DashScenario::Refresh => {}
+            DashScenario::Refresh => {
+                rt.invalidate();
+            }
             DashScenario::Hover => {
-                rt.state.hovered = rt.state.row_at(y_pos);
+                rt.pointer_move(400.0, y_pos);
             }
             DashScenario::Scroll => {
-                if !rt.state.scroll_by(dy) {
-                    rt.state.scroll_y = 0.0;
-                }
+                rt.wheel_event(rune::WheelEvent::new(0.0, dy).at(400.0, 400.0));
             }
             DashScenario::Click => {
                 let first = (rt.state.scroll_y / DASHBOARD_ROW_HEIGHT) as usize;
                 let idx = (first + tick % visible_rows).min(rt.state.rows.len().saturating_sub(1));
-                rt.state.selected = Some(idx);
+                let y_click = DASHBOARD_HEADER_HEIGHT
+                    + (idx as f32 * DASHBOARD_ROW_HEIGHT - rt.state.scroll_y)
+                    + DASHBOARD_ROW_HEIGHT * 0.5;
+                rt.pointer_down(400.0, y_click);
+                rt.pointer_up(400.0, y_click);
             }
         }
-        rt.invalidate();
         rt.frame(1.0 / 120.0);
         black_box(rt.instances().len());
     });
@@ -757,6 +773,15 @@ fn ws_view(s: &WsState, _: &mut Cx<WsState>) -> El {
         .w_full()
         .h_full()
         .fill(hex(0x111A2C))
+        .on_pointer_move(|s: &mut WsState, p| {
+            let ry = p.y - WS_TITLE_H;
+            s.hovered_entry = if ry < 0.0 || p.x >= WS_PANEL_W {
+                None
+            } else {
+                let idx = s.first_entry() + (ry / WS_ENTRY_H) as usize;
+                (idx < s.entries.len()).then_some(idx)
+            };
+        })
         .child(title)
         .child(body)
         .child(status);
@@ -854,25 +879,23 @@ fn run_ws(name: &str, scenario: WsScenario, runs: usize) {
                 } else {
                     (WS_PANEL_W + 60.0 + r * 40.0, 50.0)
                 };
-                let ry = y - WS_TITLE_H;
-                rt.state.hovered_entry = if ry < 0.0 || x >= WS_PANEL_W {
-                    None
-                } else {
-                    let idx = rt.state.first_entry() + (ry / WS_ENTRY_H) as usize;
-                    (idx < rt.state.entries.len()).then_some(idx)
-                };
+                rt.pointer_move(x, y);
             }
             WsScenario::WindowResize => {
                 let d = ws_triangle(step, 32);
                 let sz = (WS_W - d * 24.0, WS_H - d * 12.0);
                 rt.state.viewport = sz;
                 rt.set_viewport(sz, 1.0);
+                rt.invalidate();
             }
             WsScenario::FontZoom => {
                 rt.state.font_size = 11.0 + ws_triangle(step, 18);
+                rt.invalidate();
             }
         }
-        rt.invalidate();
+        if !matches!(scenario, WsScenario::Hover | WsScenario::WindowResize | WsScenario::FontZoom) {
+            rt.invalidate();
+        }
         rt.frame(1.0 / 120.0);
         black_box(rt.instances().len());
     });
