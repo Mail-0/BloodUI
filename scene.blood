@@ -320,9 +320,22 @@ priv fn ordered_primitives(scene: Scene) -> Vec<(u64, u64)> {
     order
 }
 
+priv fn same_batch(a: ScenePrimitive, b: ScenePrimitive) -> bool {
+    match a {
+        .Quad(_) => b is .Quad(_)
+        .Shadow(_) => b is .Shadow(_)
+        .Underline(_) => b is .Underline(_)
+        .MonochromeSprite(ma) => if b is .MonochromeSprite(mb) { ma.tile.texture_id == mb.tile.texture_id } else { false }
+        .PolychromeSprite(pa) => if b is .PolychromeSprite(pb) { pa.tile.texture_id == pb.tile.texture_id } else { false }
+        .Path(_) => b is .Path(_)
+        .Text(_) => b is .Text(_)
+    }
+}
+
 pub fn Scene.finish(scene: Scene) -> Vec<PrimitiveBatch> {
     let batches: Vec<PrimitiveBatch> = []
     let n = scene.entries.len()
+    if n == 0 { return batches }
     let sorted = true
     let prev_order: u64 = 0
     for i in 0..n {
@@ -331,7 +344,66 @@ pub fn Scene.finish(scene: Scene) -> Vec<PrimitiveBatch> {
         prev_order = o
     }
     if sorted {
-        for i in 0..n { append_batch(mut batches, scene.entries[i].primitive) }
+        let i: u64 = 0
+        while i < n {
+            let start = i
+            i += 1
+            while i < n && same_batch(scene.entries[start].primitive, scene.entries[i].primitive) { i += 1 }
+            let count = i - start
+            match scene.entries[start].primitive {
+                .Quad(_) => {
+                    let items = Vec.with_capacity<Quad>(count)
+                    for j in start..i {
+                        if scene.entries[j].primitive is .Quad(item) { items.push(item.clone()) }
+                    }
+                    batches.push(.Quads(move items))
+                }
+                .Shadow(_) => {
+                    let items = Vec.with_capacity<Shadow>(count)
+                    for j in start..i {
+                        if scene.entries[j].primitive is .Shadow(item) { items.push(item.clone()) }
+                    }
+                    batches.push(.Shadows(move items))
+                }
+                .Underline(_) => {
+                    let items = Vec.with_capacity<Underline>(count)
+                    for j in start..i {
+                        if scene.entries[j].primitive is .Underline(item) { items.push(item.clone()) }
+                    }
+                    batches.push(.Underlines(move items))
+                }
+                .MonochromeSprite(first) => {
+                    let texture_id = first.tile.texture_id
+                    let items = Vec.with_capacity<MonochromeSprite>(count)
+                    for j in start..i {
+                        if scene.entries[j].primitive is .MonochromeSprite(item) { items.push(item.clone()) }
+                    }
+                    batches.push(.MonochromeSprites { texture_id, sprites: move items })
+                }
+                .PolychromeSprite(first) => {
+                    let texture_id = first.tile.texture_id
+                    let items = Vec.with_capacity<PolychromeSprite>(count)
+                    for j in start..i {
+                        if scene.entries[j].primitive is .PolychromeSprite(item) { items.push(item.clone()) }
+                    }
+                    batches.push(.PolychromeSprites { texture_id, sprites: move items })
+                }
+                .Path(_) => {
+                    let items = Vec.with_capacity<Path>(count)
+                    for j in start..i {
+                        if scene.entries[j].primitive is .Path(item) { items.push(item.clone()) }
+                    }
+                    batches.push(.Paths(move items))
+                }
+                .Text(_) => {
+                    let items = Vec.with_capacity<TextRun>(count)
+                    for j in start..i {
+                        if scene.entries[j].primitive is .Text(item) { items.push(item.clone()) }
+                    }
+                    batches.push(.TextRuns(move items))
+                }
+            }
+        }
         return batches
     }
     for (_, sequence) in ordered_primitives(scene) { append_batch(mut batches, scene.entries[sequence].primitive) }
@@ -383,7 +455,24 @@ priv fn scene_slice_primitives(scene: Scene, start: u64) -> Vec<ScenePrimitive> 
     out
 }
 
-priv fn scene_replay_primitives(mut scene: Scene, primitives: Vec<ScenePrimitive>, dx: f32, dy: f32) {
+priv fn scene_replay_primitives(mut scene: Scene, primitives: Vec<ScenePrimitive>, dx: f32, dy: f32, already_clipped: bool) {
+    if dx == 0.0 && dy == 0.0 && already_clipped {
+        for prim in primitives {
+            let order = scene.next_draw_order()
+            let cloned: ScenePrimitive = match prim {
+                .Quad(item) => { let q = item.clone(); q.order = order; .Quad(move q) }
+                .Shadow(item) => { let s = item.clone(); s.order = order; .Shadow(move s) }
+                .Underline(item) => { let u = item.clone(); u.order = order; .Underline(move u) }
+                .MonochromeSprite(item) => { let m = item.clone(); m.order = order; .MonochromeSprite(move m) }
+                .PolychromeSprite(item) => { let p = item.clone(); p.order = order; .PolychromeSprite(move p) }
+                .Path(item) => { let p = item.clone(); p.order = order; .Path(move p) }
+                .Text(item) => { let t = item.clone(); t.order = order; .Text(move t) }
+            }
+            let sequence = scene.entries.len()
+            scene.entries.push(SceneEntry { order, sequence, primitive: move cloned })
+        }
+        return
+    }
     for prim in primitives {
         let order = scene.next_draw_order()
         match prim {

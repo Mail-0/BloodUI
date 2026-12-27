@@ -152,7 +152,26 @@ priv fn shift_command(cmd: PaintCommand, dx: f32, dy: f32) -> PaintCommand {
     }
 }
 
-priv fn replay_hitboxes(cached: Vec<Hitbox>, dx: f32, dy: f32, clip: Bounds<Pixels>, mut hitboxes: Vec<Hitbox>) {
+priv fn replay_commands(cached: Vec<PaintCommand>, dx: f32, dy: f32, mut commands: Vec<PaintCommand>) {
+    if dx == 0.0 && dy == 0.0 {
+        for cmd in cached { commands.push(cmd.clone()) }
+        return
+    }
+    for cmd in cached { commands.push(shift_command(cmd, dx, dy)) }
+}
+
+priv fn replay_hitboxes(cached: Vec<Hitbox>, dx: f32, dy: f32, clip: Bounds<Pixels>, same_clip: bool, mut hitboxes: Vec<Hitbox>) {
+    if dx == 0.0 && dy == 0.0 && same_clip {
+        for hb in cached {
+            hitboxes.push(Hitbox {
+                id: HitboxId { value: hitboxes.len() },
+                element_id: hb.element_id.clone(),
+                bounds: hb.bounds,
+                cursor: hb.cursor
+            })
+        }
+        return
+    }
     for hb in cached {
         let shifted = shift_bounds(hb.bounds, dx, dy)
         if intersect_bounds(shifted, clip) is .Some(clipped) {
