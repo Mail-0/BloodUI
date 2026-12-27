@@ -163,10 +163,17 @@ pub fn parse_index(text: str, address: str) -> Vec<IndexEntry> fails { CliError 
     entries
 }
 
+pub fn is_loopback(address: str) -> bool {
+    let hosts: Vec<str> = ["http://localhost:", "http://localhost/", "http://127.0.0.1:", "http://127.0.0.1/"]
+    for host in hosts { if address.starts_with(host) { return true } }
+    false
+}
+
 pub fn fetch_text(address: str) -> str needs { std.sys.Fs, std.sys.Process } fails { CliError } {
     if is_remote(address) {
+        if address.starts_with("http://") && !is_loopback(address) { fail CliError { message: "refusing plain http registry ${address}; use https" } }
         let cmd = std.sys.command("curl")
-        let args: Vec<str> = ["-fsSL", "--max-time", "30", address.clone()]
+        let args: Vec<str> = ["-fsSL", "--proto-redir", "=https", "--max-time", "30", address.clone()]
         for a in args { std.sys.arg(mut cmd, a) }
         let ran = try { std.sys.Process.run(cmd)? } catch {
             std.sys.Nonzero { output } => { fail CliError { message: "could not fetch ${address}: ${output.stderr.trim()}" } }

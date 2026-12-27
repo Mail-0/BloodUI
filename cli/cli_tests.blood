@@ -52,6 +52,16 @@ test "registry targets must stay inside the project" {
     assert escaping.is_err()
 }
 
+test "plain http is only allowed for loopback registries" {
+    assert is_loopback("http://127.0.0.1:8787/r/theme.json")
+    assert is_loopback("http://localhost/r/theme.json")
+    assert !is_loopback("http://localhost.example.com/r/theme.json")
+    provide { std.sys.Host } {
+        let fetched = try fetch_text("http://example.com/r/theme.json")
+        assert fetched.is_err()
+    }
+}
+
 test "args parse commands, items and options" {
     let args = Args.parse(["add", "theme", "@blood-ui/badge", "--overwrite", "--cwd", "/tmp/x", "--namespace", "app.kit"])
     assert args.command == "add"
