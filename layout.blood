@@ -171,9 +171,12 @@ pub struct LayoutTree {
     priv measure_cache: Vec<MeasureCacheEntry>
     priv prev_cache: Vec<PrevNodeCache>
     priv cur_cache: Vec<PrevNodeCache>
+    priv prev_cache_len: u64
+    priv cur_cache_len: u64
     priv scratch: LayoutScratch
     priv cache_gen: u32
     priv has_computed: bool
+    priv fast_reuse: bool
     priv prev_valid: bool
     priv mutated_in_place: bool
     priv prev_rem_size: f32
@@ -185,8 +188,8 @@ pub struct LayoutTree {
 pub fn LayoutTree.new() -> LayoutTree {
     LayoutTree {
         nodes: [], rare_layouts: [], grid_styles: [], measure_cache: [],
-        prev_cache: [], cur_cache: [], scratch: LayoutScratch {},
-        cache_gen: 0, has_computed: false, prev_valid: false, mutated_in_place: false,
+        prev_cache: [], cur_cache: [], prev_cache_len: 0, cur_cache_len: 0, scratch: LayoutScratch {},
+        cache_gen: 0, has_computed: false, fast_reuse: false, prev_valid: false, mutated_in_place: false,
         prev_rem_size: 16.0, cur_rem_size: 16.0, incremental_reused: 0, rem_size: 16.0
     }
 }
@@ -196,17 +199,20 @@ pub fn LayoutTree.clear(mut tree: LayoutTree) {
         let old_prev = std.mem.take(mut tree.prev_cache)
         tree.prev_cache = std.mem.take(mut tree.cur_cache)
         tree.cur_cache = move old_prev
-        tree.cur_cache.clear()
+        tree.prev_cache_len = tree.cur_cache_len
+        tree.cur_cache_len = 0
         tree.prev_rem_size = tree.cur_rem_size
         tree.prev_valid = true
     } else {
         tree.prev_valid = false
-        tree.cur_cache.clear()
+        tree.prev_cache_len = 0
+        tree.cur_cache_len = 0
     }
     tree.nodes.clear()
     tree.rare_layouts.clear()
     tree.grid_styles.clear()
     tree.has_computed = false
+    tree.fast_reuse = false
     tree.mutated_in_place = false
 }
 
@@ -424,7 +430,7 @@ priv fn layout_add_node_slice(mut tree: LayoutTree, move style: LayoutStyle, src
         tree.nodes[child.value].next_sibling = LAYOUT_NONE
         if first == LAYOUT_NONE { first = c_u32 } else { tree.nodes[last.to_u64()].next_sibling = c_u32 }
         last = c_u32
-        ch = lmix(lmix(ch, c_u32.to_u64()), tree.nodes[child.value].full_hash)
+        ch = lmix(ch ^ c_u32.to_u64(), tree.nodes[child.value].full_hash)
         let cs = tree.nodes[child.value].subtree_start
         if cs == LAYOUT_NONE { contiguous = false } else {
             if cs < min_s { min_s = cs }
@@ -453,7 +459,7 @@ priv fn layout_add_node_trusted(mut tree: LayoutTree, move style: LayoutStyle, s
         tree.nodes[child.value].next_sibling = LAYOUT_NONE
         if first == LAYOUT_NONE { first = c_u32 } else { tree.nodes[last.to_u64()].next_sibling = c_u32 }
         last = c_u32
-        ch = lmix(lmix(ch, c_u32.to_u64()), tree.nodes[child.value].full_hash)
+        ch = lmix(ch ^ c_u32.to_u64(), tree.nodes[child.value].full_hash)
         let cs = tree.nodes[child.value].subtree_start
         if cs == LAYOUT_NONE || c_u32 >= id_u32 { contiguous = false } else {
             if cs < min_s { min_s = cs }
@@ -477,7 +483,7 @@ priv fn layout_add_node_linked(mut tree: LayoutTree, move style: LayoutStyle, fi
     while cur != LAYOUT_NONE {
         let cu = cur.to_u64()
         tree.nodes[cu].parent = id_u32
-        ch = lmix(lmix(ch, cur.to_u64()), tree.nodes[cu].full_hash)
+        ch = lmix(ch ^ cur.to_u64(), tree.nodes[cu].full_hash)
         let cs = tree.nodes[cu].subtree_start
         if cs == LAYOUT_NONE || cur >= id_u32 { contiguous = false } else {
             if cs < min_s { min_s = cs }
@@ -601,10 +607,18 @@ pub fn LayoutTree.set_style(mut tree: LayoutTree, id: LayoutId, move style: Layo
 
 pub fn LayoutTree.bounds(tree: LayoutTree, id: LayoutId) -> Option<Bounds<Pixels>> {
     if id.value >= tree.nodes.len() { return .None }
-    if tree.nodes[id.value].has_computed { .Some(tree.nodes[id.value].computed) } else { .None }
+    if tree.fast_reuse {
+        if id.value < tree.cur_cache_len && tree.cur_cache[id.value].has_computed { .Some(tree.cur_cache[id.value].computed) } else { .None }
+    } else {
+        if tree.nodes[id.value].has_computed { .Some(tree.nodes[id.value].computed) } else { .None }
+    }
 }
 
-priv fn layout_border(tree: LayoutTree, id: LayoutId) -> Edges<f32> { tree.nodes[id.value].computed_border }
+priv fn layout_border(tree: LayoutTree, id: LayoutId) -> Edges<f32> {
+    if tree.fast_reuse {
+        if id.value < tree.cur_cache_len { tree.cur_cache[id.value].computed_border } else { Edges.all(0.0) }
+    } else { tree.nodes[id.value].computed_border }
+}
 
 pub fn LayoutTree.compute_layout(mut tree: LayoutTree, root: LayoutId, available: Size<AvailableSpace>) -> Bounds<Pixels> fails { LayoutError } {
     if root.value >= tree.nodes.len() { fail .MissingNode }
@@ -617,7 +631,7 @@ pub fn LayoutTree.compute_layout(mut tree: LayoutTree, root: LayoutId, available
         if root_h == .Auto { parent.height } else { .None }
     )
     if !tree.has_computed && tree.prev_valid && tree.rem_size == tree.prev_rem_size &&
-        root.value + 1 == node_count && tree.prev_cache.len() == node_count &&
+        root.value + 1 == node_count && tree.prev_cache_len == node_count &&
         tree.prev_cache[root.value].valid && tree.prev_cache[root.value].subtree_start == 0 &&
         tree.nodes[root.value].subtree_start == 0 &&
         tree.prev_cache[root.value].inner_hash == tree.nodes[root.value].inner_hash &&
@@ -628,16 +642,17 @@ pub fn LayoutTree.compute_layout(mut tree: LayoutTree, root: LayoutId, available
         tree.prev_cache[root.value].computed.position.y.value == 0.0 {
         let swapped = std.mem.take(mut tree.prev_cache)
         tree.cur_cache = move swapped
-        for i in 0..node_count {
-            tree.nodes[i].computed = tree.cur_cache[i].computed
-            tree.nodes[i].computed_border = tree.cur_cache[i].computed_border
-            tree.nodes[i].has_computed = tree.cur_cache[i].has_computed
-        }
+        tree.cur_cache_len = node_count
+        tree.prev_valid = false
+        tree.prev_cache_len = 0
         tree.has_computed = true
+        tree.fast_reuse = true
         tree.cur_rem_size = tree.rem_size
         tree.incremental_reused = node_count
-        return tree.nodes[root.value].computed
+        return tree.cur_cache[root.value].computed
     }
+    tree.fast_reuse = false
+    tree.cur_cache_len = node_count
     if tree.has_computed {
         for node in mut tree.nodes { node.has_computed = false }
     }
@@ -657,7 +672,10 @@ pub fn LayoutTree.compute_layout(mut tree: LayoutTree, root: LayoutId, available
         tree.cur_cache.reserve(node_count - tree.cur_cache.len())
         while tree.cur_cache.len() < node_count { tree.cur_cache.push(empty_prev_cache()) }
     }
-    for i in 0..node_count { tree.cur_cache[i].valid = false }
+    for i in 0..node_count {
+        tree.cur_cache[i].valid = false
+        tree.cur_cache[i].has_computed = false
+    }
     let scratch = std.mem.replace(mut tree.scratch, LayoutScratch {})
     scratch.items.clear()
     scratch.lines.clear()
@@ -828,7 +846,7 @@ priv fn measure_with_box(
         if cached.gen == tree.cache_gen && cached.parent == parent && cached.forced == forced && cached.available == available {
             return cached.result
         }
-        if tree.prev_valid && tree.rem_size == tree.prev_rem_size && id.value < tree.prev_cache.len() {
+        if tree.prev_valid && tree.rem_size == tree.prev_rem_size && id.value < tree.prev_cache_len {
             let prev = tree.prev_cache[id.value]
             if prev.valid && prev.inner_hash == tree.nodes[id.value].inner_hash &&
                 prev.parent == parent && prev.forced == forced && prev.available == available {
@@ -886,7 +904,7 @@ priv fn arrange_with_size(
     forced: Size<Option<f32>>, available: Size<AvailableSpace>, known_dimensions: Option<Size<f32>>
 ) {
     let idx = id.value
-    if tree.prev_valid && tree.rem_size == tree.prev_rem_size && idx < tree.prev_cache.len() {
+    if tree.prev_valid && tree.rem_size == tree.prev_rem_size && idx < tree.prev_cache_len {
         let prev = tree.prev_cache[idx]
         let s_start = tree.nodes[idx].subtree_start
         if prev.valid && s_start != LAYOUT_NONE && prev.subtree_start == s_start &&

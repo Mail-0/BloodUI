@@ -98,6 +98,16 @@ priv fn view_cache_lookup_prev(cache: ViewCache, key: str, version: u64) -> Opti
     .None
 }
 
+priv fn view_cache_take_prev(mut cache: ViewCache, key: str, version: u64) -> Option<CachedSubtree> {
+    let matched = if cache.previous.get_view(key) is .Some(entry) {
+        entry.version == version
+    } else { false }
+    if matched {
+        return cache.previous.remove(key)
+    }
+    .None
+}
+
 priv fn view_cache_store(mut cache: ViewCache, move key: str, move entry: CachedSubtree) {
     cache.current.insert(move key, move entry)
 }

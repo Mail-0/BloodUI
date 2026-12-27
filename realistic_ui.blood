@@ -13,8 +13,14 @@ pub struct AgentMessage {
     pub body: SharedString
 }
 
+pub struct HighlightedLine {
+    pub text: SharedString
+    pub highlights: Vec<TextHighlight>
+}
+
 pub struct RealisticWorkspace {
     pub lines: Vec<str> = []
+    pub highlighted_lines: Vec<HighlightedLine> = []
     pub entries: Vec<WorkspaceEntry> = []
     pub messages: Vec<AgentMessage> = []
     pub viewport: Size<Pixels>
@@ -71,7 +77,12 @@ priv fn workspace_entry(index: u64) -> WorkspaceEntry {
 
 pub fn RealisticWorkspace.new(viewport: Size<Pixels>) -> RealisticWorkspace {
     let lines: Vec<str> = Vec.with_capacity<str>(WORKSPACE_LINE_COUNT)
-    for i in 0..WORKSPACE_LINE_COUNT { lines.push(workspace_source_line(i)) }
+    let highlighted_lines: Vec<HighlightedLine> = Vec.with_capacity<HighlightedLine>(WORKSPACE_LINE_COUNT)
+    for i in 0..WORKSPACE_LINE_COUNT {
+        let raw = workspace_source_line(i)
+        highlighted_lines.push(workspace_highlight_line(raw))
+        lines.push(move raw)
+    }
     let entries: Vec<WorkspaceEntry> = Vec.with_capacity<WorkspaceEntry>(WORKSPACE_ENTRY_COUNT)
     for i in 0..WORKSPACE_ENTRY_COUNT { entries.push(workspace_entry(i)) }
     let messages: Vec<AgentMessage> = Vec.with_capacity<AgentMessage>(WORKSPACE_MESSAGE_COUNT)
@@ -82,7 +93,7 @@ pub fn RealisticWorkspace.new(viewport: Size<Pixels>) -> RealisticWorkspace {
             AgentMessage { id: i, author: SharedString.new("Agent"), body: SharedString.new("The element tree is rebuilt each frame, so layout runs for every visible line in pane $i.") }
         })
     }
-    RealisticWorkspace { lines, entries, messages, viewport, next_message_id: WORKSPACE_MESSAGE_COUNT }
+    RealisticWorkspace { lines, highlighted_lines, entries, messages, viewport, next_message_id: WORKSPACE_MESSAGE_COUNT }
 }
 
 pub fn RealisticWorkspace.line_height(ws: RealisticWorkspace) -> f32 { ws.font_size * 1.6 }
@@ -130,14 +141,27 @@ priv fn workspace_insert(text: str, at: u64, inserted: str) -> str {
 
 pub fn RealisticWorkspace.type_char(mut ws: RealisticWorkspace, step: u64) {
     if step % 32 == 0 {
-        ws.lines[ws.cursor_line] = workspace_source_line(ws.cursor_line)
+        let reset = workspace_source_line(ws.cursor_line)
+        ws.highlighted_lines[ws.cursor_line] = workspace_highlight_line(reset)
+        ws.lines[ws.cursor_line] = move reset
         ws.cursor_line = 140 + (step / 32) % 8
         ws.cursor_col = 16
     }
     let line = ws.cursor_line
-    ws.cursor_col = std.num.min(ws.cursor_col, ws.lines[line].len())
+    let offset = std.num.min(ws.cursor_col, ws.lines[line].len())
+    ws.cursor_col = offset
     let character: Vec<u8> = [97u8 + (step % 26).to_u8()]
-    ws.lines[line] = workspace_insert(ws.lines[line], ws.cursor_col, std.text.from_utf8_lossy(character.view_of()))
+    let updated = workspace_insert(ws.lines[line], offset, std.text.from_utf8_lossy(character.view_of()))
+    ws.highlighted_lines[line].text = SharedString.from_str(updated)
+    for i in 0..ws.highlighted_lines[line].highlights.len() {
+        if ws.highlighted_lines[line].highlights[i].start >= offset {
+            ws.highlighted_lines[line].highlights[i].start += 1
+            ws.highlighted_lines[line].highlights[i].end += 1
+        } else if ws.highlighted_lines[line].highlights[i].end >= offset {
+            ws.highlighted_lines[line].highlights[i].end += 1
+        }
+    }
+    ws.lines[line] = move updated
     ws.cursor_col += 1
     ws.completion = true
     ws.typed += 1
@@ -171,21 +195,34 @@ priv fn workspace_token_color(token: str, in_comment: bool) -> Rgba {
     rgb(0xD6DEEB)
 }
 
+priv fn workspace_highlight_line(text: str) -> HighlightedLine {
+    let highlights: Vec<TextHighlight> = []
+    let len = text.len()
+    let i: u64 = 0
+    let in_comment = false
+    while i < len {
+        while i < len && text.byte(i) == 32 { i += 1 }
+        if i >= len { break }
+        let start = i
+        while i < len && text.byte(i) != 32 { i += 1 }
+        let token = text[start..i]
+        if token.starts_with("//") { in_comment = true }
+        let color = workspace_token_color(token, in_comment)
+        highlights.push(TextHighlight { start, end: i, color: .Some(color) })
+    }
+    HighlightedLine { text: SharedString.from_str(text), highlights }
+}
+
 priv fn workspace_line(ws: RealisticWorkspace, index: u64, gutter: f32) -> Div {
     let line_height = ws.line_height()
     let font_size = px(ws.font_size)
     let row = div().h(.Px(line_height)).w_full().flex_shrink_0().items_center()
         .child(text("${index + 1}").w(.Px(gutter)).font_size(font_size).text_color(rgb(0x4B5A73)))
-    let indent: u64 = 0
-    let in_comment = false
-    let code = div().items_center().gap(ws.char_width())
-    for token in ws.lines[index].split(" ") {
-        if token.is_empty() { indent += 1; continue }
-        if token.starts_with("//") { in_comment = true }
-        let color = workspace_token_color(token, in_comment)
-        code = code.child(text(token.clone()).font_size(font_size).text_color(color))
+    if ws.highlighted_lines.get_view(index) is .Some(line) {
+        row.child(styled_text_shared(line.text).font_size(font_size).text_color(rgb(0xD6DEEB)).with_highlights(line.highlights.clone()))
+    } else {
+        row
     }
-    row.child(code.pl(indent.to_f32() * ws.char_width()))
 }
 
 priv fn workspace_icon(is_dir: bool) -> Svg {
@@ -284,17 +321,11 @@ priv fn workspace_line_ui(ws: RealisticWorkspace, index: u64, gutter: f32, mut u
     let font_size = px(ws.font_size)
     let row = div().h(.Px(line_height)).w_full().flex_shrink_0().items_center()
         .push(text("${index + 1}").w(.Px(gutter)).font_size(font_size).text_color(rgb(0x4B5A73)), mut ui)
-    let indent: u64 = 0
-    let in_comment = false
-    let code = div().items_center().gap(ws.char_width())
-    for token in std.text.split_views(ws.lines[index], " ") {
-        if token.is_empty() { indent += 1; continue }
-        if token.starts_with("//") { in_comment = true }
-        let color = workspace_token_color(token, in_comment)
-        let node = ui.text_str_colored(token, font_size, color)
-        code = code.push(node, mut ui)
+    if ws.highlighted_lines.get_view(index) is .Some(line) {
+        row.push_styled_text(line.text, font_size, .Some(rgb(0xD6DEEB)), line.highlights, mut ui)
+    } else {
+        row
     }
-    row.push(code.pl(indent.to_f32() * ws.char_width()), mut ui)
 }
 
 priv fn workspace_tab_ui(move label: str, active: bool, mut ui: Ui) -> Div {

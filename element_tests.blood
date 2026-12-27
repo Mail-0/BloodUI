@@ -97,3 +97,51 @@ test "fluent grid sizes descendants using grow and per-side refinements" {
     let .Quad { bounds: right, .. } = frame.commands[2] else { assert false; return }
     assert right == element_rect(82.0, 0.0, 38.0, 80.0)
 }
+
+test "styled text splits native text runs and monochrome sprites by highlight ranges" {
+    let native_win = element_window()?
+    native_win.scene.native_text = true
+    let _ = native_win.load_embedded_font()?
+    let kw = rgb(0xC792EA)
+    let fn_col = rgb(0x82AAFF)
+    let def_col = rgb(0xD6DEEB)
+    let line = SharedString.new("pub fn foo()")
+    let hls: Vec<TextHighlight> = [
+        TextHighlight { start: 0, end: 3, color: .Some(kw) },
+        TextHighlight { start: 4, end: 6, color: .Some(kw), underline: true },
+        TextHighlight { start: 7, end: 10, color: .Some(fn_col) }
+    ]
+    native_win.begin_ui()
+    let root = div().size_full().text_color(def_col).push_styled_text(line, px(15.0), .None, hls, mut native_win.ui).into_ui(mut native_win.ui)
+    let native_frame = native_win.finish_ui(root)?
+    let runs: Vec<TextRun> = []
+    let underlines: Vec<Underline> = []
+    for batch in native_frame.batches {
+        if batch is .TextRuns(r) { for item in r { runs.push(item.clone()) } }
+        if batch is .Underlines(u) { for item in u { underlines.push(item.clone()) } }
+    }
+    assert runs.len() == 4
+    assert runs[0].text == "pub" && runs[0].color == kw
+    assert runs[1].text == "fn" && runs[1].color == kw
+    assert runs[2].text == "foo" && runs[2].color == fn_col
+    assert runs[3].text == "()" && runs[3].color == def_col
+    assert underlines.len() == 1 && underlines[0].color == kw
+
+    let sprite_win = element_window()?
+    let _ = sprite_win.load_embedded_font()?
+    let el = div().size_full().text_color(def_col)
+        .child(styled_text("pub fn foo()").font_size(px(15.0)).with_highlights(hls))
+    let sprite_frame = sprite_win.render(move el)?
+    let sprites: Vec<MonochromeSprite> = []
+    let sprite_uls: Vec<Underline> = []
+    for batch in sprite_frame.batches {
+        if batch is .MonochromeSprites { sprites: s, .. } { for item in s { sprites.push(item.clone()) } }
+        if batch is .Underlines(u) { for item in u { sprite_uls.push(item.clone()) } }
+    }
+    assert sprites.len() == 10
+    assert sprites[0].color == kw && sprites[2].color == kw
+    assert sprites[3].color == kw && sprites[4].color == kw
+    assert sprites[5].color == fn_col && sprites[7].color == fn_col
+    assert sprites[8].color == def_col && sprites[9].color == def_col
+    assert sprite_uls.len() == 1 && sprite_uls[0].color == kw
+}
