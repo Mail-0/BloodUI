@@ -161,14 +161,14 @@ priv fn make_rune_list_items(count: u64) -> Vec<RuneListItem> {
 }
 
 priv fn build_rune_list_root(items: Vec<RuneListItem>, tick: u64, virtualized: bool, versioned: bool, mut ui: Ui) -> UiNode {
-    let rows = div().id(ElementId.new("rows")).flex_col().w_full()
+    let rows = div().id(ElementId.new("rows")).flex_col().flex_shrink_0().w_full()
     let count = if virtualized { std.num.min(RUNE_VIRT_MOUNTED_ROWS, items.len()) } else { items.len() }
     let hi_idx = if versioned || items.is_empty() { items.len() } else { tick % items.len() }
     for i in 0..count {
         let item = items[i]
         let bg = if i == hi_idx { rgba(RUNE_ACCENT_16) } else { rgba(RUNE_WHITE_03) }
         let title = div().flex_1().overflow_hidden().push_text_colored(item.title, px(13.0), rgba(RUNE_WHITE), mut ui)
-        let row_div = div().id_shared(item.key).flex_row().w_full().h(.Px(RUNE_ROW_H)).px(12.0).gap(10.0)
+        let row_div = div().id_shared(item.key).flex_row().flex_shrink_0().w_full().h(.Px(RUNE_ROW_H)).px(12.0).gap(10.0)
             .items_center().bg(bg).push(move title, mut ui)
         if versioned {
             row_div = row_div.push_text_colored(item.detail_shared, px(12.0), rgba(RUNE_WHITE_65), mut ui)
@@ -281,13 +281,13 @@ priv fn churn_insert_at(mut items: Vec<RuneChurnItem>, idx: u64, move item: Rune
 }
 
 priv fn build_rune_churn_root(items: Vec<RuneChurnItem>, mut ui: Ui) -> UiNode {
-    let rows = div().id(ElementId.new("churn-rows")).flex_col().w_full()
+    let rows = div().id(ElementId.new("churn-rows")).flex_col().flex_shrink_0().w_full()
     let count = std.num.min(RUNE_VIRT_MOUNTED_ROWS, items.len())
     for i in 0..count {
         let item = items[i]
         let bg = if item.rev % 2 == 0 { rgba(RUNE_WHITE_03) } else { rgba(RUNE_WHITE_06) }
         let label = div().flex_1().overflow_hidden().push_text_colored(item.label, px(13.0), rgba(RUNE_WHITE), mut ui)
-        let row_div = div().id_shared(item.key).flex_row().w_full().h(.Px(RUNE_ROW_H)).px(12.0).gap(8.0)
+        let row_div = div().id_shared(item.key).flex_row().flex_shrink_0().w_full().h(.Px(RUNE_ROW_H)).px(12.0).gap(8.0)
             .items_center().bg(bg)
             .push(move label, mut ui)
             .push_text_colored(item.rev_label, px(12.0), rgba(RUNE_ACCENT), mut ui)
@@ -374,14 +374,14 @@ priv fn build_rune_grid_root(keys: Vec<SharedString>, row_keys: Vec<SharedString
     let active_idx = tick % RUNE_GRID_CELLS
     let row_count = if virtualized { RUNE_GRID_VIRT_ROWS } else { RUNE_GRID_ROWS }
     let body_id = if virtualized { ElementId.new("grid-virt") } else { ElementId.new("grid-eager") }
-    let body = div().id(move body_id).flex_col().gap(2.0)
+    let body = div().id(move body_id).flex_col().flex_shrink_0().gap(2.0)
     for r in 0..row_count {
         let base = r * RUNE_GRID_COLS
-        let grid_row = div().id_shared(row_keys[r]).flex_row().gap(2.0)
+        let grid_row = div().id_shared(row_keys[r]).flex_row().flex_shrink_0().gap(2.0)
         for c in 0..RUNE_GRID_COLS {
             let idx = base + c
             let bg = if idx == active_idx { rgba(RUNE_CELL_HI) } else { rgba(RUNE_CELL_BG) }
-            let cell = div().id_shared(keys[idx]).flex_row().size(.Px(RUNE_CELL_W), .Px(RUNE_CELL_H))
+            let cell = div().id_shared(keys[idx]).flex_row().flex_shrink_0().size(.Px(RUNE_CELL_W), .Px(RUNE_CELL_H))
                 .px(4.0).items_center().rounded(3.0).bg(bg).overflow_hidden()
                 .push_text_colored(labels[idx], px(11.0), rgba(RUNE_WHITE), mut ui)
             grid_row = grid_row.push(move cell, mut ui)
@@ -482,23 +482,23 @@ pub struct RuneEditorBench {
 }
 
 priv fn build_rune_editor_root(paragraphs: Vec<str>, mut ui: Ui) -> UiNode {
-    let doc = div().id(ElementId.new("editor")).flex_col().w_full().gap(10.0)
+    let doc = div().id(ElementId.new("editor")).flex_col().flex_shrink_0().w_full().gap(10.0)
     let wrap_w = px(764.0)
     for p in paragraphs {
         let runs: Vec<FontRun> = [FontRun { len: p.len() }]
         let wrapped = ui.text_system.wrap_line(p, px(15.0), runs, wrap_w)
-        let para_div = div().flex_col().w_full()
+        let para_div = div().flex_col().flex_shrink_0().w_full()
         let start: u64 = 0
         for b in wrapped.wrap_boundaries {
             let seg = rune_str_slice(p, start, b)
-            para_div = para_div.push(div().h(.Px(22.0)).push(text(move seg).font_size(px(15.0)).text_color(rgba(RUNE_WHITE)), mut ui), mut ui)
+            para_div = para_div.push(div().flex_shrink_0().h(.Px(22.0)).push(text(move seg).font_size(px(15.0)).text_color(rgba(RUNE_WHITE)), mut ui), mut ui)
             start = b
         }
         let tail = rune_str_slice(p, start, p.len())
-        para_div = para_div.push(div().h(.Px(22.0)).push(text(move tail).font_size(px(15.0)).text_color(rgba(RUNE_WHITE)), mut ui), mut ui)
+        para_div = para_div.push(div().flex_shrink_0().h(.Px(22.0)).push(text(move tail).font_size(px(15.0)).text_color(rgba(RUNE_WHITE)), mut ui), mut ui)
         doc = doc.push(move para_div, mut ui)
     }
-    let padded = div().flex_col().w_full().px(28.0).py(20.0).push(move doc, mut ui)
+    let padded = div().flex_col().flex_shrink_0().w_full().px(28.0).py(20.0).push(move doc, mut ui)
     let scroll = div().id(ElementId.new("editor-scroll")).flex_col().w_full().flex_1().min_h(.Px(0.0)).overflow_hidden()
         .push(move padded, mut ui)
     div().size_full().flex_col().bg(rgba(RUNE_EDITOR_BG)).push(move scroll, mut ui).into_ui(mut ui)
@@ -555,15 +555,15 @@ pub struct RuneHitBench {
 }
 
 priv fn build_rune_hit_root(include_passive: bool, mut ui: Ui) -> UiNode {
-    let list = div().flex_col().w_full()
+    let list = div().flex_col().flex_shrink_0().w_full()
     for i in 0..RUNE_HIT_ROWS {
-        let dot = div().size(.Px(12.0), .Px(12.0)).rounded(6.0).bg(rgba(RUNE_WHITE_30))
+        let dot = div().flex_shrink_0().size(.Px(12.0), .Px(12.0)).rounded(6.0).bg(rgba(RUNE_WHITE_30))
         let label = div().push(text("Hit target row ${pad3(i)} with label").font_size(px(12.0)).text_color(rgba(RUNE_WHITE)), mut ui)
         if include_passive {
             dot = dot.id(ElementId.new("hit-dot-$i"))
             label = label.id(ElementId.new("hit-lbl-$i"))
         }
-        let row_div = div().id(ElementId.new("hit-row-$i")).flex_row().w_full().h(.Px(24.0)).px(8.0).gap(8.0)
+        let row_div = div().id(ElementId.new("hit-row-$i")).flex_row().flex_shrink_0().w_full().h(.Px(24.0)).px(8.0).gap(8.0)
             .items_center().bg(rgba(RUNE_WHITE_03))
             .push(move dot, mut ui)
             .push(move label, mut ui)
