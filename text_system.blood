@@ -19,6 +19,14 @@ pub struct FontRun {
     pub underline: bool = false
 }
 
+@derive(Copy, Eq)
+pub struct TextHighlight {
+    pub start: u64
+    pub end: u64
+    pub color: Option<Rgba> = .None
+    pub underline: bool = false
+}
+
 @derive(Copy, Eq, Hash)
 pub struct GlyphId { pub value: u32 }
 
@@ -110,6 +118,9 @@ priv struct LoadedFont {
 }
 
 priv const LINE_CACHE_MAX_ENTRIES: u64 = 16384
+priv const FAST_SLOT_COUNT: u64 = 32768
+priv const FAST_SLOT_MASK: u64 = 32767
+priv const FAST_SLOT_EMPTY: u32 = 0xFFFFFFFF
 
 @derive(Eq, Hash)
 priv struct LineCacheKey {
@@ -147,6 +158,7 @@ pub struct TextSystem {
     priv line_store: Vec<CachedLine>
     priv line_cache: Map<LineCacheKey, u32>
     priv line_fast_index: Map<u64, u32>
+    priv fast_slots: Vec<u32>
     priv frame_id: u64
     pub line_cache_hits: u64
     pub line_cache_misses: u64
@@ -162,6 +174,7 @@ pub fn TextSystem.new() -> TextSystem {
         line_store: [],
         line_cache: Map.new(),
         line_fast_index: Map.new(),
+        fast_slots: [],
         frame_id: 1,
         line_cache_hits: 0,
         line_cache_misses: 0
@@ -176,7 +189,7 @@ priv fn line_fast_key(text_hash: u64, requested_font_id: u32, font_size_q: u32, 
 }
 
 priv fn intern_requested_font(mut system: TextSystem, font: Font) -> u32 {
-    if font.family.is_empty() && font.weight == .Normal && font.style == .Normal { return 0 }
+    if font.weight == .Normal && font.style == .Normal && (font.family.is_empty() || font.family == "monospace") { return 0 }
     for i in 1..system.requested_fonts.len() {
         if system.requested_fonts[i] == font { return i.to_u32() }
     }
@@ -199,6 +212,7 @@ pub fn TextSystem.load_font_bytes(mut system: TextSystem, move family: str, weig
     system.fonts.push(LoadedFont { id, family, weight, style, face })
     system.line_cache = Map.new()
     system.line_fast_index = Map.new()
+    system.fast_slots.clear()
     system.line_store.clear()
     id
 }
@@ -213,6 +227,7 @@ pub fn TextSystem.load_font_file(mut system: TextSystem, move family: str, weigh
     system.fonts.push(LoadedFont { id, family, weight, style, face })
     system.line_cache = Map.new()
     system.line_fast_index = Map.new()
+    system.fast_slots.clear()
     system.line_store.clear()
     id
 }
@@ -258,6 +273,8 @@ pub fn TextSystem.finish_frame(mut system: TextSystem) {
     system.frame_id += 1
     if system.line_cache.len() > LINE_CACHE_MAX_ENTRIES {
         system.line_cache = Map.new()
+        system.line_fast_index = Map.new()
+        system.fast_slots.clear()
         system.line_store.clear()
     }
 }
@@ -265,6 +282,7 @@ pub fn TextSystem.finish_frame(mut system: TextSystem) {
 pub fn TextSystem.clear_caches(mut system: TextSystem) {
     system.line_cache = Map.new()
     system.line_fast_index = Map.new()
+    system.fast_slots.clear()
     system.line_store.clear()
     system.atlas.clear()
     system.line_cache_hits = 0
@@ -356,12 +374,87 @@ priv fn shape_fallback_line(system: TextSystem, text: str, font_size: Pixels, ru
     }
 }
 
+priv fn fast_slot_set(mut system: TextSystem, fast_key: u64, idx: u32) {
+    if system.fast_slots.is_empty() {
+        system.fast_slots.reserve(FAST_SLOT_COUNT)
+        for _ in 0..FAST_SLOT_COUNT { system.fast_slots.push(FAST_SLOT_EMPTY) }
+    }
+    system.fast_slots[fast_key & FAST_SLOT_MASK] = idx
+}
+
+priv fn shape_default_font_cached_borrowed(
+    mut system: TextSystem, text: str, text_hash: u64, font_size: Pixels
+) -> Option<CachedLineHit> {
+    let font_size_q = quantize_font_size(font_size.value)
+    let fast_key = line_fast_key(text_hash, 0u32, font_size_q, false)
+    if !system.fast_slots.is_empty() {
+        let idx = system.fast_slots[fast_key & FAST_SLOT_MASK]
+        if idx != FAST_SLOT_EMPTY {
+            let i = idx.to_u64()
+            if system.line_store[i].requested_font_id == 0u32 &&
+                system.line_store[i].font_size_q == font_size_q &&
+                !system.line_store[i].underline &&
+                system.line_store[i].last_used_frame + 1 >= system.frame_id &&
+                system.line_store[i].line.text == text {
+                system.line_cache_hits += 1
+                system.line_store[i].last_used_frame = system.frame_id
+                return .Some(CachedLineHit {
+                    line_id: idx,
+                    min_width: system.line_store[i].min_width,
+                    max_width: system.line_store[i].max_width,
+                    height: system.line_store[i].height
+                })
+            }
+        }
+    }
+    if system.line_fast_index.get_view(fast_key) is .Some(idx_ref) {
+        let idx = idx_ref.to_owned()
+        let i = idx.to_u64()
+        if system.line_store[i].requested_font_id == 0u32 &&
+            system.line_store[i].font_size_q == font_size_q &&
+            !system.line_store[i].underline &&
+            system.line_store[i].last_used_frame + 1 >= system.frame_id &&
+            system.line_store[i].line.text == text {
+            system.line_cache_hits += 1
+            system.line_store[i].last_used_frame = system.frame_id
+            fast_slot_set(mut system, fast_key, idx)
+            return .Some(CachedLineHit {
+                line_id: idx,
+                min_width: system.line_store[i].min_width,
+                max_width: system.line_store[i].max_width,
+                height: system.line_store[i].height
+            })
+        }
+    }
+    shape_single_run_cached(mut system, text.clone(), Font {}, font_size, false)
+}
+
 priv fn shape_single_run_cached_borrowed(
     mut system: TextSystem, text: str, text_hash: u64, font: Font, font_size: Pixels, underline: bool
 ) -> Option<CachedLineHit> {
     let requested_font_id = intern_requested_font(mut system, font)
     let font_size_q = quantize_font_size(font_size.value)
     let fast_key = line_fast_key(text_hash, requested_font_id, font_size_q, underline)
+    if !system.fast_slots.is_empty() {
+        let idx = system.fast_slots[fast_key & FAST_SLOT_MASK]
+        if idx != FAST_SLOT_EMPTY {
+            let i = idx.to_u64()
+            if system.line_store[i].requested_font_id == requested_font_id &&
+                system.line_store[i].font_size_q == font_size_q &&
+                system.line_store[i].underline == underline &&
+                system.line_store[i].last_used_frame + 1 >= system.frame_id &&
+                system.line_store[i].line.text == text {
+                system.line_cache_hits += 1
+                system.line_store[i].last_used_frame = system.frame_id
+                return .Some(CachedLineHit {
+                    line_id: idx,
+                    min_width: system.line_store[i].min_width,
+                    max_width: system.line_store[i].max_width,
+                    height: system.line_store[i].height
+                })
+            }
+        }
+    }
     if system.line_fast_index.get_view(fast_key) is .Some(idx_ref) {
         let idx = idx_ref.to_owned()
         let i = idx.to_u64()
@@ -372,6 +465,7 @@ priv fn shape_single_run_cached_borrowed(
             system.line_store[i].line.text == text {
             system.line_cache_hits += 1
             system.line_store[i].last_used_frame = system.frame_id
+            fast_slot_set(mut system, fast_key, idx)
             return .Some(CachedLineHit {
                 line_id: idx,
                 min_width: system.line_store[i].min_width,
@@ -477,12 +571,14 @@ priv fn shape_single_run_cached(mut system: TextSystem, move text: str, font: Fo
     if existing_slot is .Some(slot) {
         system.line_store[slot.to_u64()] = CachedLine { line, requested_font_id, font_size_q, underline, min_width: longest_word, max_width: x, height, last_used_frame: system.frame_id }
         system.line_fast_index.insert(fast_key, slot)
+        fast_slot_set(mut system, fast_key, slot)
         return .Some(CachedLineHit { line_id: slot, min_width: longest_word, max_width: x, height })
     }
     let new_idx = system.line_store.len().to_u32()
     system.line_store.push(CachedLine { line, requested_font_id, font_size_q, underline, min_width: longest_word, max_width: x, height, last_used_frame: system.frame_id })
     system.line_cache.insert(move key, new_idx)
     system.line_fast_index.insert(fast_key, new_idx)
+    fast_slot_set(mut system, fast_key, new_idx)
     .Some(CachedLineHit { line_id: new_idx, min_width: longest_word, max_width: x, height })
 }
 

@@ -142,7 +142,7 @@ pub fn Window.new(id: WindowId, options: WindowOptions) -> Window fails { Window
         deferred: DeferredQueue.new(),
         ui: Ui {
             tree: LayoutTree.new(),
-            arena: RenderArena { nodes: [], texts: [], rare: [] },
+            arena: RenderArena { nodes: [], texts: [], rare: [], highlights: [] },
             text_system: TextSystem.new(),
             view_cache: ViewCache.new(),
         },
