@@ -188,6 +188,12 @@ impl Styled for List {
 
 impl IntoElement for List {
     fn into_element(move item: Self) -> AnyElement {
+        let viewport = item.state.scroll_handle.viewport()
+        let box_size = item.style.layout.box_size
+        let width = if box_size.width is .Px(width) { px(width) } else { viewport.size().width }
+        let height = if box_size.height is .Px(height) { px(height) } else { viewport.size().height }
+        let content = item.state.scroll_handle.content_size()
+        item.state.scroll_handle.set_geometry(Bounds.new(viewport.origin(), size(width, height)), content)
         let visible = item.state.visible_range()
         let handle = item.state.scroll_handle
         let offset = handle.offset()
