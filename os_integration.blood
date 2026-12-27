@@ -389,6 +389,8 @@ pub struct A11yNode {
     pub id: u64
     pub role: A11yRole
     pub label: str
+    pub value: Option<str> = .None
+    pub checked: Option<bool> = .None
     pub bounds: Bounds<Pixels>
     pub focused: bool = false
     pub children: Vec<A11yNode> = []
@@ -431,13 +433,19 @@ priv fn append_a11y(mut tree: CompiledA11yTree, mut ids: Set<u64>, node: A11yNod
     let extent = bounds.size()
     let label_at = tree.text_bytes.len().to_u32()
     for i in 0..node.label.len() { tree.text_bytes.push(node.label.byte(i)) }
+    let (value_at, value_len): (u32, u32) = if node.value is .Some(value) {
+        let offset = tree.text_bytes.len().to_u32()
+        for i in 0..value.len() { tree.text_bytes.push(value.byte(i)) }
+        (offset, value.len().to_u32())
+    } else { (0, 0) }
+    let flags = if node.checked == .Some(true) { ui.CHECKED } else { 0 }
     ids.insert(node.id)
     if node.focused && tree.focus_id == 0 { tree.focus_id = node.id }
     tree.nodes.push(ui.engine.A11yNode {
         id: node.id, parent, x: (at.x.value - origin.x.value) / scale, y: (at.y.value - origin.y.value) / scale,
         w: extent.width.value / scale, h: extent.height.value / scale,
         label_at, label_len: node.label.len().to_u32(), role: native_a11y_role(node.role).raw(),
-        value_at: 0, value_len: 0, pos_in_set: 0, set_size: 0, flags: 0, reserved: 0, pad: 0,
+        value_at, value_len, pos_in_set: 0, set_size: 0, flags, reserved: 0, pad: 0,
     })
     for child in node.children { append_a11y(mut tree, mut ids, child, node.id, at, scale) }
 }

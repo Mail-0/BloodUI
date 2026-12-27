@@ -237,6 +237,22 @@ test "platform external drops complete against current hitboxes without changing
     assert window.dispatch_event(.ExternalDrop(.Drop { paths: ["/tmp/c"], position: at }), mut app)? is .Drop(_)
 }
 
+test "platform accessibility packs checked states and UTF-8 input values" {
+    let bounds = parity_bounds(0.0, 0.0, 100.0, 40.0)
+    let tree = compile_a11y_tree(A11yNode { id: 1, role: .Group, label: "", bounds, children: [
+        A11yNode { id: 2, role: .Checkbox, label: "Checked", checked: .Some(true), bounds },
+        A11yNode { id: 3, role: .Checkbox, label: "", checked: .Some(false), bounds },
+        A11yNode { id: 4, role: .TextInput, label: "Input", value: .Some("café"), bounds },
+        A11yNode { id: 5, role: .TextInput, label: "", value: .Some(""), bounds },
+    ] }, [], .None, 1.0)
+    assert tree.nodes[1].flags == ui.CHECKED && tree.nodes[2].flags == 0
+    assert tree.nodes[1].value_at == 0 && tree.nodes[1].value_len == 0
+    let input = tree.nodes[3]
+    assert input.flags == 0 && input.value_at == 12 && input.value_len == 5
+    assert tree.nodes[4].value_at == 17 && tree.nodes[4].value_len == 0
+    assert std.text.from_utf8_slice(tree.text_bytes.view_of())? == "CheckedInputcafé"
+}
+
 test "platform accessibility compiles relative geometry text and focus and routes native action bits" {
     let label = A11yNode { id: 21, role: .Checkbox, label: "café", bounds: parity_bounds(14.0, 28.0, 30.0, 12.0), focused: true }
     let root = A11yNode { id: 20, role: .Window, label: "Main", bounds: parity_bounds(10.0, 20.0, 100.0, 100.0), children: [label] }
