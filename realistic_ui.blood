@@ -7,6 +7,7 @@ pub struct WorkspaceEntry {
 }
 
 pub struct AgentMessage {
+    pub id: u64 = 0
     pub author: str
     pub body: str
 }
@@ -26,6 +27,7 @@ pub struct RealisticWorkspace {
     pub hovered_entry: Option<u64> = .None
     pub font_size: f32 = 15.0
     pub streamed: u64 = 0
+    pub next_message_id: u64 = 0
 }
 
 pub const WORKSPACE_LINE_COUNT: u64 = 2000
@@ -73,12 +75,12 @@ pub fn RealisticWorkspace.new(viewport: Size<Pixels>) -> RealisticWorkspace {
     let messages: Vec<AgentMessage> = Vec.with_capacity<AgentMessage>(WORKSPACE_MESSAGE_COUNT)
     for i in 0..WORKSPACE_MESSAGE_COUNT {
         messages.push(if i % 2 == 0 {
-            AgentMessage { author: "You", body: "Why does the editor re-layout every line when I scroll through file $i?" }
+            AgentMessage { id: i, author: "You", body: "Why does the editor re-layout every line when I scroll through file $i?" }
         } else {
-            AgentMessage { author: "Agent", body: "The element tree is rebuilt each frame, so layout runs for every visible line in pane $i." }
+            AgentMessage { id: i, author: "Agent", body: "The element tree is rebuilt each frame, so layout runs for every visible line in pane $i." }
         })
     }
-    RealisticWorkspace { lines, entries, messages, viewport }
+    RealisticWorkspace { lines, entries, messages, viewport, next_message_id: WORKSPACE_MESSAGE_COUNT }
 }
 
 pub fn RealisticWorkspace.line_height(ws: RealisticWorkspace) -> f32 { ws.font_size * 1.6 }
@@ -145,7 +147,9 @@ pub fn RealisticWorkspace.stream_token(mut ws: RealisticWorkspace) {
     ws.streamed += 1
     let last = ws.messages.len() - 1
     if ws.messages[last].author != "Agent" || ws.messages[last].body.len() > 600 {
-        ws.messages.push(AgentMessage { author: "Agent", body: "Streaming token$token" })
+        let msg_id = ws.next_message_id
+        ws.next_message_id += 1
+        ws.messages.push(AgentMessage { id: msg_id, author: "Agent", body: "Streaming token$token" })
         if ws.messages.len() > 8 { let _ = ws.messages.remove(0) ?? AgentMessage { author: "", body: "" } }
         return
     }
@@ -269,6 +273,63 @@ pub fn RealisticWorkspace.view(ws: RealisticWorkspace) -> Div {
     if ws.completion { root.child(workspace_completion(ws)) } else { root }
 }
 
+priv fn ws_mix(a: u64, b: u64) -> u64 { ((a << 13) ^ (a >> 7)) ^ (b ^ 0x9E3779B97F4A7C15u64) }
+
+pub fn RealisticWorkspace.view_cached(ws: RealisticWorkspace, cache: ViewCache) -> Div {
+    let vw = (ws.viewport.width.value * 4.0).to_u64()
+    let vh = (ws.viewport.height.value * 4.0).to_u64()
+    let fs = (ws.font_size * 16.0).to_u64()
+
+    let title = div().h(.Px(WORKSPACE_TITLE_HEIGHT)).w_full().flex_shrink_0().items_center().justify_between().px(10.0).bg(rgb(0x0F1728))
+        .child(div().gap(8.0).items_center()
+            .child(div().size(.Px(12.0), .Px(12.0)).rounded(6.0).bg(rgb(0xFF5F57)))
+            .child(div().size(.Px(12.0), .Px(12.0)).rounded(6.0).bg(rgb(0xFEBC2E)))
+            .child(div().size(.Px(12.0), .Px(12.0)).rounded(6.0).bg(rgb(0x28C840)))
+            .child(text("bloodui")).child(text("main").text_color(rgb(0x8A9BB8))))
+        .child(div().gap(8.0).child(workspace_icon(false)).child(workspace_icon(true)).child(text("Share")))
+    let status = div().h(.Px(WORKSPACE_STATUS_HEIGHT)).w_full().flex_shrink_0().items_center().gap(16.0).px(10.0).bg(rgb(0x0F1728))
+        .child(text("main")).child(text("0 errors")).child(text("Ln ${ws.cursor_line + 1}, Col ${ws.cursor_col + 1}"))
+        .child(text("Rust")).child(text("UTF-8")).child(text("${ws.font_size.to_u64()}px"))
+
+    let hover_enc = if ws.hovered_entry is .Some(h) { h + 1 } else { 0u64 }
+    let proj_ver = ws_mix(ws_mix(vh, ws.selected_entry), hover_enc)
+    let project_panel: AnyElement = if cache.is_cached("ws.project", proj_ver) {
+        cached_hit("ws.project", proj_ver).w(.Px(WORKSPACE_PANEL_WIDTH)).h_full().flex_shrink_0().into_element()
+    } else {
+        cached("ws.project", proj_ver, workspace_project_panel(ws)).into_element()
+    }
+
+    let cursor_enc = if ws.cursor_visible { 1u64 } else { 0u64 }
+    let ed0_ver = ws_mix(ws_mix(ws_mix(ws_mix(ws_mix(ws_mix(vw, vh), ws.scroll_line), fs), ws.typed), ws.cursor_line), ws_mix(ws.cursor_col, cursor_enc))
+    let editor_0: AnyElement = if cache.is_cached("ws.editor.0", ed0_ver) {
+        cached_hit("ws.editor.0", ed0_ver).flex_1().h_full().into_element()
+    } else {
+        cached("ws.editor.0", ed0_ver, workspace_editor(ws, 0)).into_element()
+    }
+
+    let ed1_ver = ws_mix(ws_mix(ws_mix(vw, vh), ws.scroll_line), fs)
+    let editor_1: AnyElement = if cache.is_cached("ws.editor.1", ed1_ver) {
+        cached_hit("ws.editor.1", ed1_ver).flex_1().h_full().into_element()
+    } else {
+        cached("ws.editor.1", ed1_ver, workspace_editor(ws, 1)).into_element()
+    }
+
+    let agent_ver = ws_mix(vh, ws.streamed)
+    let agent_panel: AnyElement = if cache.is_cached("ws.agent", agent_ver) {
+        cached_hit("ws.agent", agent_ver).w(.Px(WORKSPACE_AGENT_WIDTH)).h_full().flex_shrink_0().into_element()
+    } else {
+        cached("ws.agent", agent_ver, workspace_agent_panel(ws)).into_element()
+    }
+
+    let body = div().flex_1().w_full().overflow_hidden()
+        .child(move project_panel)
+        .child(move editor_0)
+        .child(move editor_1)
+        .child(move agent_panel)
+    let root = div().size_full().flex_col().bg(rgb(0x111A2C)).text_color(rgb(0xD6DEEB)).child(move title).child(move body).child(move status)
+    if ws.completion { root.child(workspace_completion(ws)) } else { root }
+}
+
 @derive(Copy, Eq)
 pub enum WorkspaceScenario { FullRefresh, CursorBlink, Typing, EditorScroll, ProjectPanelNavigation, AgentStreaming, Hover, WindowResize, FontZoom }
 
@@ -351,8 +412,9 @@ priv fn workspace_step(mut cx: TestAppContext, id: WindowId, entity: Entity<Real
         .WindowResize => { let _ = cx.resize_window(id, extent)? }
         _ => {}
     }
+    if scenario == .FullRefresh { cx.windows[id.value].clear_view_cache() }
     workspace_apply(mut cx.app, entity, scenario, tick, position, extent)?
-    let view = cx.app.read(entity) { ws => ws.view() }?
+    let view = cx.app.read(entity) { ws => ws.view_cached(cx.windows[id.value].view_cache()) }?
     cx.bench_frame(id, move view)?
 }
 
