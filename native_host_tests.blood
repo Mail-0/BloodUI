@@ -94,3 +94,16 @@ test "native event translation maps keyboard, focus and close and ignores unsupp
     assert translate_host_event(native_test_event(ui.engine.EV_TICK, 0, 0, 0), 1.0).is_none()
     assert translate_host_event(native_test_event(ui.engine.EV_KEY, 0, 0xD800, 0), 1.0).is_none()
 }
+
+test "fast draw bands preserve painter order across overlapping and disjoint lanes" {
+    let bands = FastDrawBands {}
+    let no_clip = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    let r1 = ui.Rect.new(0.0, 0.0, 100.0, 20.0)
+    let r2 = ui.Rect.new(200.0, 0.0, 100.0, 20.0)
+    assert fast_band_place(mut bands, 0, r1, no_clip, false) == 0
+    assert fast_band_place(mut bands, 5, r1, no_clip, false) == 0
+    assert fast_band_place(mut bands, 0, r2, no_clip, false) == 0
+    assert fast_band_place(mut bands, 0, r1, no_clip, false) == 1
+    assert fast_band_place(mut bands, 5, r1, no_clip, false) == 1
+    assert fast_band_place(mut bands, 2, r1, no_clip, false) == 2
+}

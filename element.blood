@@ -397,7 +397,7 @@ priv fn prepare_node(
                     let culled = !bounds.intersects(clip)
                     let dx = bounds.origin().x.value - entry.bounds.origin().x.value
                     let dy = bounds.origin().y.value - entry.bounds.origin().y.value
-                    if !culled { replay_hitboxes(entry.hitboxes, dx, dy, clip, mut hitboxes) }
+                    if !culled { replay_hitboxes(entry.hitboxes, dx, dy, clip, clip == entry.clip, mut hitboxes) }
                     return .Some(PaintNode {
                         bounds,
                         border: Edges { top: px(0.0), right: px(0.0), bottom: px(0.0), left: px(0.0) },
@@ -746,10 +746,9 @@ priv fn paint_node(move node: PaintNode, mut commands: Vec<PaintCommand>, mut sc
             match move action {
                 .Replay(replay) => {
                     if !replay.culled {
-                        for cmd in replay.entry.commands {
-                            commands.push(shift_command(cmd, replay.dx, replay.dy))
-                        }
-                        scene_replay_primitives(mut scene, replay.entry.primitives, replay.dx, replay.dy)
+                        replay_commands(replay.entry.commands, replay.dx, replay.dy, mut commands)
+                        let already_clipped = if scene.content_mask() is .Some(m) { m.bounds == replay.entry.clip } else { false }
+                        scene_replay_primitives(mut scene, replay.entry.primitives, replay.dx, replay.dy, already_clipped)
                     }
                     view_cache_store(mut cache, move replay.key, move replay.entry)
                     cache.hits += 1
@@ -1117,9 +1116,11 @@ priv fn render_arena_node(
                     let dx = bounds.origin().x.value - entry.bounds.origin().x.value
                     let dy = bounds.origin().y.value - entry.bounds.origin().y.value
                     if !culled {
-                        replay_hitboxes(entry.hitboxes, dx, dy, clip, mut hitboxes)
-                        for cmd in entry.commands { commands.push(shift_command(cmd, dx, dy)) }
-                        scene_replay_primitives(mut scene, entry.primitives, dx, dy)
+                        let same_clip = clip == entry.clip
+                        replay_hitboxes(entry.hitboxes, dx, dy, clip, same_clip, mut hitboxes)
+                        replay_commands(entry.commands, dx, dy, mut commands)
+                        let already_clipped = if scene.content_mask() is .Some(m) { m.bounds == entry.clip } else { false }
+                        scene_replay_primitives(mut scene, entry.primitives, dx, dy, already_clipped)
                     }
                     view_cache_store(mut cache, move key, move entry)
                     cache.hits += 1
