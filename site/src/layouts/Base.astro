@@ -8,6 +8,7 @@ const path = Astro.url.pathname;
 const nav = [
   { href: "/docs", label: "Docs" },
   { href: "/components", label: "Components" },
+  { href: "/stack", label: "Stack" },
   { href: "https://github.com/Mail-0/BloodUI", label: "GitHub" },
 ];
 ---
@@ -62,10 +63,10 @@ const nav = [
   a { color: var(--ink); text-decoration-color: var(--red); text-underline-offset: 3px; }
   a:hover { color: var(--danger); }
   main { width: min(100% - 32px, 960px); margin: 0 auto; flex: 1; padding: 48px 0 96px; }
-  .top { display: flex; align-items: center; justify-content: space-between; padding: 18px clamp(16px, 4vw, 48px); border-bottom: 1px solid var(--rule); }
+  .top { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; padding: 18px clamp(16px, 4vw, 48px); border-bottom: 1px solid var(--rule); }
   .mark { font: 28px/1 var(--display); letter-spacing: 0.02em; text-transform: uppercase; text-decoration: none; }
   .mark span { color: var(--red); }
-  nav { display: flex; gap: 24px; }
+  nav { display: flex; flex-wrap: wrap; gap: 8px clamp(14px, 4vw, 24px); }
   nav a { text-decoration: none; color: var(--ink-2); }
   nav a.active, nav a:hover { color: var(--ink); }
   footer { display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; padding: 24px clamp(16px, 4vw, 48px); border-top: 1px solid var(--rule); color: var(--ink-3); font-size: 13px; }
