@@ -186,6 +186,10 @@ pub fn App.advance_clock(mut app: App, duration_ms: u64) -> u64 {
     app.run_until_parked()
 }
 
+pub fn App.sync_native_clock(mut app: App, now_ns: u64) {
+    sync_foreground_native_clock(mut app.foreground, now_ns)
+}
+
 priv fn app_has_entity(app: App, id: EntityId) -> bool {
     if id.slot >= app.entities.len() { return false }
     let slot = app.entities[id.slot]

@@ -76,6 +76,46 @@ test "foreground timers only resolve once virtual time reaches their deadline" {
     assert cx.app.foreground_executor().pending_count() == 0
 }
 
+test "alternating window polls share a single foreground clock" {
+    let app = App.new()
+    defer app.close()
+    app.sync_native_clock(100000000)
+    let delayed = app.timer(timer(10))
+    defer delayed.detach()
+    app.sync_native_clock(102000000)
+    app.sync_native_clock(103000000)
+    app.sync_native_clock(105000000)
+    app.sync_native_clock(107000000)
+    app.sync_native_clock(107000000)
+    app.sync_native_clock(105000000)
+    app.sync_native_clock(109000000)
+    assert app.run_until_parked() == 0
+    assert !delayed.is_ready()
+    app.sync_native_clock(110000000)
+    assert app.run_until_parked() == 1
+    assert delayed.is_ready()
+}
+
+priv fn enqueue_timer_during_native_callback(mut app: App) {
+    app.timer(timer(10)).detach()
+}
+
+test "native timer delay starts when its foreground callback schedules it" {
+    let app = App.new()
+    defer app.close()
+    app.sync_native_clock(100000000)
+    app.foreground.native_now_ns = .Some({ => 125000000u64 })
+    app.spawn(enqueue_timer_during_native_callback).detach()
+    assert app.run_until_parked() == 1
+    app.sync_native_clock(125000000)
+    assert app.run_until_parked() == 0
+    assert foreground_wait_ms(app.foreground, 100) == 10
+    app.sync_native_clock(134000000)
+    assert app.run_until_parked() == 0
+    app.sync_native_clock(135000000)
+    assert app.run_until_parked() == 1
+}
+
 priv struct DoubleJob { input: str }
 impl BackgroundJob<str> for DoubleJob {
     fn run(move job: DoubleJob) -> str { "${job.input} ${job.input}" }

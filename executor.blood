@@ -222,6 +222,8 @@ pub linear struct ForegroundExecutor {
     priv pending: Vec<ForegroundJob>
     priv wakeup: Option<WakeupHandle> = .None
     priv now: u64 = 0
+    priv last_native_now_ns: Option<u64> = .None
+    priv native_now_ns: Option<fn() -> u64> = .None
 }
 
 pub fn ForegroundExecutor.new() -> ForegroundExecutor {
@@ -264,6 +266,7 @@ pub fn ForegroundExecutor.spawn_with<S: ForegroundJobState + std.Storable>(
 }
 
 pub fn ForegroundExecutor.timer(mut fg: ForegroundExecutor, delay: Timer) -> Task<()> {
+    refresh_native_clock(mut fg)
     let deadline = std.u64.saturating_add(fg.now, delay.duration_ns)
     fg.schedule(ForegroundWork.Timer, deadline)
 }
@@ -326,6 +329,18 @@ pub fn ForegroundExecutor.run_until_parked(mut fg: ForegroundExecutor, mut app: 
 
 pub fn ForegroundExecutor.advance_clock(mut fg: ForegroundExecutor, duration_ms: u64) {
     advance_foreground_ns(mut fg, timer(duration_ms).duration_ns)
+}
+
+priv fn sync_foreground_native_clock(mut fg: ForegroundExecutor, now_ns: u64) {
+    if fg.last_native_now_ns is .Some(previous) {
+        if now_ns <= previous { return }
+        advance_foreground_ns(mut fg, now_ns - previous)
+    }
+    fg.last_native_now_ns = .Some(now_ns)
+}
+
+priv fn refresh_native_clock(mut fg: ForegroundExecutor) {
+    if fg.native_now_ns is .Some(now_ns) { sync_foreground_native_clock(mut fg, now_ns()) }
 }
 
 priv fn advance_foreground_ns(mut fg: ForegroundExecutor, duration_ns: u64) {

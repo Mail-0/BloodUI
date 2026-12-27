@@ -421,7 +421,6 @@ pub linear struct NativeWindow {
     pub window: Window
     priv pointer: Point<Pixels>
     priv left_pressed: bool = false
-    priv last_task_poll: Option<u64> = .None
 }
 
 pub fn NativeWindow.open(id: WindowId, options: WindowOptions) -> NativeWindow needs { ui.WindowHost } fails { WindowError, NativeWindowError } {
@@ -503,18 +502,20 @@ priv fn dispatch_native_events(mut native: NativeWindow, raw: [ui.engine.HostEve
 }
 
 pub fn NativeWindow.poll_app_events(mut native: NativeWindow, mut app: App, wait_ms: u64) -> Vec<NativeEvent> needs { ui.WindowHost } {
-    let started = ui.WindowHost.now_ns()
-    if native.last_task_poll is .Some(previous) {
-        advance_foreground_ns(mut app.foreground, std.u64.saturating_sub(started, previous))
-    }
-    if app.run_until_parked() > 0 { native.window.invalidate() }
+    app.foreground.native_now_ns = .Some({ => std.perf.now_ns() })
+    drain_native_tasks(mut native, mut app)
     let wait = if native.window.is_dirty() { 0 } else { foreground_wait_ms(app.foreground, wait_ms) }
     let events = native.poll_events(wait)
-    let finished = ui.WindowHost.now_ns()
-    native.last_task_poll = .Some(finished)
-    advance_foreground_ns(mut app.foreground, std.u64.saturating_sub(finished, started))
-    if app.run_until_parked() > 0 { native.window.invalidate() }
+    drain_native_tasks(mut native, mut app)
     events
+}
+
+priv fn drain_native_tasks(mut native: NativeWindow, mut app: App) {
+    refresh_native_clock(mut app.foreground)
+    if app.run_until_parked() > 0 {
+        refresh_native_clock(mut app.foreground)
+        native.window.invalidate()
+    }
 }
 
 pub fn NativeWindow.upload_bitmap(native: NativeWindow, bitmap: DecodedBitmap) -> SpriteAsset needs { ui.WindowHost } fails { AssetError } {
