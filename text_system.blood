@@ -37,6 +37,8 @@ pub struct ShapedGlyph {
     pub position: Point<Pixels>
     pub advance: Pixels
     pub tile: AtlasTileId
+    pub is_color: bool = false
+    pub cluster_len: u32 = 0
     pub bitmap_offset: Point<Pixels> = Point { x: Pixels { value: 0.0 }, y: Pixels { value: 0.0 } }
     pub bitmap_size: Size<Pixels> = Size { width: Pixels { value: 0.0 }, height: Pixels { value: 0.0 } }
 }
@@ -45,6 +47,7 @@ pub struct ShapedRun {
     pub font: Font
     pub glyphs: Vec<ShapedGlyph>
     pub underline: bool = false
+    pub direction: TextDirection = .Ltr
 }
 
 pub struct ShapedLine {
@@ -54,12 +57,29 @@ pub struct ShapedLine {
     pub ascent: Pixels
     pub descent: Pixels
     pub runs: Vec<ShapedRun>
+    pub direction: TextDirection = .Ltr
 }
 
 pub fn ShapedLine.x_for_index(line: ShapedLine, idx: u64) -> Pixels {
+    if line_has_rtl(line) {
+        let end_pos = if line.direction == .Rtl { px(0.0) } else { line.width }
+        for run in line.runs {
+            for glyph in run.glyphs {
+                if glyph.advance.value == 0.0 { continue }
+                let end = glyph_end(line, glyph)
+                if glyph.index <= idx && idx < end {
+                    return px(if run.direction == .Rtl { glyph.position.x.value + glyph.advance.value } else { glyph.position.x.value })
+                }
+                if end <= idx && idx >= line.text.len() && end == line.text.len() {
+                    end_pos = px(if run.direction == .Rtl { glyph.position.x.value } else { glyph.position.x.value + glyph.advance.value })
+                }
+            }
+        }
+        return end_pos
+    }
     for run in line.runs {
         for glyph in run.glyphs {
-            if glyph.index >= idx { return glyph.position.x }
+            if glyph.advance.value != 0.0 && glyph.index >= idx { return glyph.position.x }
         }
     }
     line.width
@@ -67,22 +87,54 @@ pub fn ShapedLine.x_for_index(line: ShapedLine, idx: u64) -> Pixels {
 
 pub fn ShapedLine.index_for_x(line: ShapedLine, x: Pixels) -> Option<u64> {
     if x.value >= line.width.value { return .None }
+    if line_has_rtl(line) {
+        let idx: u64 = 0
+        let found = false
+        for run in line.runs {
+            for glyph in run.glyphs {
+                if glyph.advance.value == 0.0 { continue }
+                if !found || glyph.position.x.value <= x.value {
+                    idx = glyph.index
+                    found = true
+                }
+            }
+        }
+        return .Some(idx)
+    }
     let index: u64 = 0
     for run in line.runs {
         for glyph in run.glyphs {
-            if glyph.position.x.value <= x.value { index = glyph.index }
+            if glyph.advance.value != 0.0 && glyph.position.x.value <= x.value { index = glyph.index }
         }
     }
     .Some(index)
 }
 
 pub fn ShapedLine.closest_index_for_x(line: ShapedLine, x: Pixels) -> u64 {
+    if line_has_rtl(line) {
+        let best: u64 = 0
+        let distance = std.f32.MAX
+        for run in line.runs {
+            for glyph in run.glyphs {
+                if glyph.advance.value == 0.0 { continue }
+                let end = glyph_end(line, glyph)
+                let left = if run.direction == .Rtl { end } else { glyph.index }
+                let right = if run.direction == .Rtl { glyph.index } else { end }
+                let d0 = (x.value - glyph.position.x.value).abs()
+                let d1 = (x.value - glyph.position.x.value - glyph.advance.value).abs()
+                if d0 < distance { distance = d0; best = left }
+                if d1 < distance { distance = d1; best = right }
+            }
+        }
+        return best
+    }
     if x.value <= 0.0 { return 0 }
     if x.value >= line.width.value { return line.text.len() }
     let previous: u64 = 0
     let previous_x: f32 = 0.0
     for run in line.runs {
         for glyph in run.glyphs {
+            if glyph.advance.value == 0.0 { continue }
             let current = glyph.position.x.value
             if current >= x.value {
                 return if current - x.value < x.value - previous_x { glyph.index } else { previous }
@@ -92,6 +144,20 @@ pub fn ShapedLine.closest_index_for_x(line: ShapedLine, x: Pixels) -> u64 {
         }
     }
     if line.width.value - x.value < x.value - previous_x { line.text.len() } else { previous }
+}
+
+priv fn glyph_end(line: ShapedLine, glyph: ShapedGlyph) -> u64 {
+    if glyph.cluster_len > 0 { return glyph.index + glyph.cluster_len.to_u64() }
+    if glyph.index < line.text.len() && line.text.is_char_boundary(glyph.index) {
+        return glyph.index + std.text.decode_char(line.text, glyph.index).len
+    }
+    line.text.len()
+}
+
+priv fn line_has_rtl(line: ShapedLine) -> bool {
+    if line.direction == .Rtl { return true }
+    for run in line.runs { if run.direction == .Rtl { return true } }
+    false
 }
 
 pub struct WrappedLine {
@@ -266,6 +332,26 @@ pub fn TextSystem.load_system_fonts(mut system: TextSystem) -> u64 needs { std.s
         "/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf",
         "/System/Library/Fonts/Supplemental/Arial Bold.ttf"
     ]) { loaded += 1 }
+    if try_load_first_font(mut system, "Arial", .Normal, .Normal, [
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
+    ]) { loaded += 1 }
+    if try_load_first_font(mut system, "Noto Sans Arabic", .Normal, .Normal, [
+        "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"
+    ]) { loaded += 1 }
+    if try_load_first_font(mut system, "CJK", .Normal, .Normal, [
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc"
+    ]) { loaded += 1 }
+    if try_load_first_font(mut system, "emoji", .Normal, .Normal, [
+        "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+        "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+        "/System/Library/Fonts/Apple Color Emoji.ttc"
+    ]) { loaded += 1 }
     loaded
 }
 
@@ -366,11 +452,36 @@ priv fn shape_fallback_line(system: TextSystem, text: str, font_size: Pixels, ru
     if !glyphs.is_empty() {
         shaped.push(ShapedRun { font: active.font.clone(), glyphs, underline: active.underline })
     }
+    let (direction, bidi_runs) = bidi_line(text, .None)
+    if direction == .Rtl || bidi_runs.len() > 1 {
+        let visual: Vec<ShapedRun> = []
+        let visual_x = 0.0f32
+        for bidi in bidi_runs {
+            for i in 0..shaped.len() {
+                let r = if bidi.direction == .Rtl { shaped.len() - 1 - i } else { i }
+                let run = shaped[r]
+                let ordered: Vec<ShapedGlyph> = []
+                for j in 0..run.glyphs.len() {
+                    let g = if bidi.direction == .Rtl { run.glyphs.len() - 1 - j } else { j }
+                    let glyph = run.glyphs[g]
+                    if glyph.index < bidi.start || glyph.index >= bidi.end { continue }
+                    glyph.position.x = px(visual_x)
+                    visual_x += glyph.advance.value
+                    ordered.push(glyph)
+                }
+                if !ordered.is_empty() {
+                    visual.push(ShapedRun { font: run.font.clone(), glyphs: ordered, underline: run.underline, direction: bidi.direction })
+                }
+            }
+        }
+        shaped = move visual
+        x = visual_x
+    }
     ShapedLine {
         text: text.clone(), font_size, width: px(x),
         ascent: px(font_size.value * system.metrics.ascent),
         descent: px(font_size.value * system.metrics.descent),
-        runs: shaped
+        runs: shaped, direction
     }
 }
 
@@ -509,64 +620,14 @@ priv fn shape_single_run_cached(mut system: TextSystem, move text: str, font: Fo
     system.line_cache_misses += 1
 
     let active_font_idx = resolve_font_index(system, font)
-    let active_font_id = system.fonts[active_font_idx].id
-    let size_cache_idx = system.atlas.size_cache_index(active_font_id, font_size.value)
-    let scale = font_size.value / system.fonts[active_font_idx].face.units_per_em.to_f32()
-    let max_ascent = system.fonts[active_font_idx].face.ascent.to_f32() * scale
-    let max_descent = (-system.fonts[active_font_idx].face.descent.to_i32()).to_f32() * scale
-    let has_kern = system.fonts[active_font_idx].face.has_kerning()
-    let glyphs: Vec<ShapedGlyph> = Vec.with_capacity<ShapedGlyph>(key.text.len())
-    let index: u64 = 0
-    let x: f32 = 0.0
-    let longest_word: f32 = 0.0
-    let word_start: f32 = 0.0
-    let prev_glyph: Option<GlyphId> = .None
-    for codepoint in key.text.chars() {
-        let lookup_cp: u32 = if codepoint == 9 { 32 } else { codepoint }
-        let gid = system.fonts[active_font_idx].face.glyph_id(lookup_cp)
-        if has_kern {
-            if prev_glyph is .Some(prev) {
-                let kern = system.fonts[active_font_idx].face.kerning(prev, gid)
-                if kern != 0 { x += kern.to_f32() * scale }
-            }
-        }
-        let adv_units = system.fonts[active_font_idx].face.advance_width(gid)
-        let width = adv_units.to_f32() * scale * (if codepoint == 9 { 4.0 } else { 1.0 })
-        if codepoint == 32 || codepoint == 9 {
-            longest_word = std.num.max(longest_word, x - word_start)
-            word_start = x + width
-        }
-        let tile = AtlasTileId { texture_id: GLYPH_ATLAS_BASE_TEXTURE_ID, tile_id: 0 }
-        let bitmap_offset = point(px(0.0), px(0.0))
-        let bitmap_size = size(px(0.0), px(0.0))
-        if codepoint != 32 && codepoint != 9 {
-            let atlas_tile = system.atlas.get_or_rasterize_cached(size_cache_idx, active_font_id, system.fonts[active_font_idx].face, gid, font_size.value)
-            tile = atlas_tile.tile
-            bitmap_offset = point(px(atlas_tile.offset_x.to_f32()), px(atlas_tile.offset_y.to_f32()))
-            bitmap_size = size(px(atlas_tile.width.to_f32()), px(atlas_tile.height.to_f32()))
-        }
-        glyphs.push(ShapedGlyph {
-            id: gid,
-            index,
-            position: point(px(x), px(0.0)),
-            advance: px(width),
-            tile,
-            bitmap_offset,
-            bitmap_size
-        })
-        prev_glyph = .Some(gid)
-        index += utf8_length(codepoint)
-        x += width
+    let line = if shape_plain_ascii(mut system, key.text, font, font_size, underline, active_font_idx) is .Some(plain) {
+        plain
+    } else {
+        shape_font_line(mut system, key.text, font_size, [FontRun { len: key.text.len(), font: font.clone(), underline }])
     }
-    longest_word = std.num.max(longest_word, x - word_start)
-    let height = max_ascent + max_descent
-    let shaped: Vec<ShapedRun> = if glyphs.is_empty() { [] } else { [ShapedRun { font: font.clone(), glyphs, underline }] }
-    let line = ShapedLine {
-        text: key.text.clone(), font_size, width: px(x),
-        ascent: px(max_ascent),
-        descent: px(max_descent),
-        runs: shaped
-    }
+    let x = line.width.value
+    let longest_word = line_longest_word(line)
+    let height = line.ascent.value + line.descent.value
     let fast_key = line_fast_key(text_hash, requested_font_id, font_size_q, underline)
     if existing_slot is .Some(slot) {
         system.line_store[slot.to_u64()] = CachedLine { line, requested_font_id, font_size_q, underline, min_width: longest_word, max_width: x, height, last_used_frame: system.frame_id }
@@ -598,107 +659,254 @@ priv fn shape_truetype_line(mut system: TextSystem, text: str, font_size: Pixels
     }
     system.line_cache_misses += 1
 
-    let shaped: Vec<ShapedRun> = Vec.with_capacity<ShapedRun>(runs.len() + 1)
-    let glyphs: Vec<ShapedGlyph> = Vec.with_capacity<ShapedGlyph>(text.len())
+    shape_font_line(mut system, text, font_size, runs)
+}
+
+priv struct ShapeSpan {
+    start: u64
+    end: u64
+    font_idx: u64
+    requested: Font
+    underline: bool
+}
+
+priv fn emoji_codepoint(cp: u32) -> bool {
+    (cp >= 0x1F000 && cp <= 0x1FAFF) || (cp >= 0x2600 && cp <= 0x27BF) || cp == 0x231A || cp == 0x231B
+}
+
+priv fn variation_selector(cp: u32) -> bool {
+    (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0xE0100 && cp <= 0xE01EF)
+}
+
+priv fn bidi_control(cp: u32) -> bool {
+    cp == 0x061C || cp == 0x200E || cp == 0x200F ||
+    (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069) ||
+    (cp != 0x200C && cp != 0x200D && bidi_class(cp) == BIDI_BN)
+}
+
+priv fn resolve_glyph_font(system: TextSystem, preferred: u64, cp: u32, color: bool) -> u64 {
+    if color && !system.fonts[preferred].face.is_color {
+        for i in 0..system.fonts.len() {
+            if system.fonts[i].face.is_color && system.fonts[i].face.has_glyph(cp) { return i }
+        }
+    }
+    if system.fonts[preferred].face.has_glyph(cp) { return preferred }
+    for i in 0..system.fonts.len() {
+        if i != preferred && system.fonts[i].face.has_glyph(cp) { return i }
+    }
+    preferred
+}
+
+priv fn shape_spans(system: TextSystem, text: str, bidi: BidiRun, runs: Vec<FontRun>) -> Vec<ShapeSpan> {
+    let out: Vec<ShapeSpan> = []
     let run_index: u64 = 0
     let run_end: u64 = 0
-    let index: u64 = 0
-    let x: f32 = 0.0
-    let active = if runs.is_empty() { FontRun { len: 0 } } else { FontRun { len: 0, font: runs[0].font.clone(), underline: runs[0].underline } }
-    let active_font_idx = resolve_font_index(system, active.font)
-    let active_font_id = system.fonts[active_font_idx].id
-    let size_cache_idx = system.atlas.size_cache_index(active_font_id, font_size.value)
-    let has_kern = system.fonts[active_font_idx].face.has_kerning()
-    let scale = font_size.value / system.fonts[active_font_idx].face.units_per_em.to_f32()
-    let max_ascent: f32 = 0.0
-    let max_descent: f32 = 0.0
-    let has_metrics = false
-    let prev_glyph: Option<GlyphId> = .None
-
-    for codepoint in text.chars() {
-        while index >= run_end && run_index < runs.len() {
-            if !glyphs.is_empty() {
-                shaped.push(ShapedRun { font: active.font.clone(), glyphs: std.mem.take(mut glyphs), underline: active.underline })
+    let active = FontRun { len: 0 }
+    let preferred = resolve_font_index(system, active.font)
+    let last_font = preferred
+    let span_start = bidi.start
+    let index = bidi.start
+    while index < bidi.end {
+        let old_run = run_index
+        let old_font = active.font.clone()
+        let old_underline = active.underline
+        if index >= run_end {
+            while index >= run_end && run_index < runs.len() {
+                active = runs[run_index].clone()
+                run_end += std.num.min(active.len, text.len() - run_end)
+                run_index += 1
             }
-            active = runs[run_index].clone()
-            run_end += std.num.min(active.len, text.len() - run_end)
-            run_index += 1
-            active_font_idx = resolve_font_index(system, active.font)
-            active_font_id = system.fonts[active_font_idx].id
-            size_cache_idx = system.atlas.size_cache_index(active_font_id, font_size.value)
-            has_kern = system.fonts[active_font_idx].face.has_kerning()
-            scale = font_size.value / system.fonts[active_font_idx].face.units_per_em.to_f32()
-            let run_ascent = system.fonts[active_font_idx].face.ascent.to_f32() * scale
-            let run_descent = (-system.fonts[active_font_idx].face.descent.to_i32()).to_f32() * scale
-            max_ascent = if has_metrics { std.num.max(max_ascent, run_ascent) } else { run_ascent }
-            max_descent = if has_metrics { std.num.max(max_descent, run_descent) } else { run_descent }
-            has_metrics = true
-            prev_glyph = .None
-        }
-        if index >= run_end && run_index == runs.len() {
-            if !glyphs.is_empty() {
-                shaped.push(ShapedRun { font: active.font.clone(), glyphs: std.mem.take(mut glyphs), underline: active.underline })
+            if index >= run_end {
+                active = FontRun { len: 0 }
+                run_end = text.len()
+                run_index += 1
             }
-            active = FontRun { len: 0 }
-            run_end = text.len()
-            active_font_idx = resolve_font_index(system, active.font)
-            active_font_id = system.fonts[active_font_idx].id
-            size_cache_idx = system.atlas.size_cache_index(active_font_id, font_size.value)
-            has_kern = system.fonts[active_font_idx].face.has_kerning()
-            scale = font_size.value / system.fonts[active_font_idx].face.units_per_em.to_f32()
-            let run_ascent = system.fonts[active_font_idx].face.ascent.to_f32() * scale
-            let run_descent = (-system.fonts[active_font_idx].face.descent.to_i32()).to_f32() * scale
-            max_ascent = if has_metrics { std.num.max(max_ascent, run_ascent) } else { run_ascent }
-            max_descent = if has_metrics { std.num.max(max_descent, run_descent) } else { run_descent }
-            has_metrics = true
-            prev_glyph = .None
+            preferred = resolve_font_index(system, active.font)
         }
+        let cp = scalar_value(text, index)
+        let len = utf8_length(cp)
+        let lookup = if cp == 9 { 32u32 } else if bidi.direction == .Rtl { mirrored_codepoint(cp) } else { cp }
+        let selected = if index > span_start && old_run == run_index &&
+            (variation_selector(cp) || cp == 0x200C || cp == 0x200D || bidi_control(cp) || (is_combining_mark(cp) && system.fonts[last_font].face.has_glyph(cp))) {
+            last_font
+        } else {
+            let next = index + len
+            let selector = if next < bidi.end { scalar_value(text, next) } else { 0u32 }
+            resolve_glyph_font(system, preferred, lookup, selector == 0xFE0F || (selector != 0xFE0E && emoji_codepoint(cp)))
+        }
+        if index > span_start && (old_run != run_index || last_font != selected) {
+            out.push(ShapeSpan { start: span_start, end: index, font_idx: last_font, requested: old_font, underline: old_underline })
+            span_start = index
+        }
+        last_font = selected
+        index += len
+    }
+    if span_start < bidi.end {
+        out.push(ShapeSpan { start: span_start, end: bidi.end, font_idx: last_font, requested: active.font, underline: active.underline })
+    }
+    out
+}
 
-        let lookup_cp: u32 = if codepoint == 9 { 32 } else { codepoint }
-        let gid = system.fonts[active_font_idx].face.glyph_id(lookup_cp)
+priv fn glyph_for_layout(mut atlas: GlyphAtlas, loaded: LoadedFont, cache: u64, font_size: Pixels, gid: GlyphId, index: u64, end: u64, cp: u32, x: f32, y: f32, width: f32) -> ShapedGlyph {
+    let glyph = ShapedGlyph {
+        id: gid, index, cluster_len: (end - index).to_u32(), position: point(px(x), px(y)), advance: px(width),
+        tile: AtlasTileId { texture_id: GLYPH_ATLAS_BASE_TEXTURE_ID, tile_id: 0 }
+    }
+    if cp != 32 && cp != 9 {
+        let tile = atlas.get_or_rasterize_cached(cache, loaded.id, loaded.face, gid, font_size.value)
+        glyph.tile = tile.tile
+        glyph.bitmap_offset = point(px(tile.offset_x.to_f32()), px(tile.offset_y.to_f32()))
+        glyph.bitmap_size = size(px(tile.width.to_f32()), px(tile.height.to_f32()))
+        glyph.is_color = tile.is_color
+    }
+    glyph
+}
+
+priv fn shape_span(mut system: TextSystem, text: str, span: ShapeSpan, font_size: Pixels, direction: TextDirection, origin: f32) -> (ShapedRun, f32, f32, f32) {
+    let loaded = system.fonts.get_view(span.font_idx) ?? assert false
+    let scale = font_size.value / loaded.face.units_per_em.to_f32()
+    let ascent = loaded.face.ascent.to_f32() * scale
+    let descent = -loaded.face.descent.to_f32() * scale
+    let cache = system.atlas.size_cache_index(loaded.id, font_size.value)
+    let ids: Vec<GlyphId> = []
+    let indices: Vec<u64> = []
+    let local = span.start
+    while local < span.end {
+        let codepoint = scalar_value(text, local)
+        if !variation_selector(codepoint) && !bidi_control(codepoint) {
+            let cp = if codepoint == 9 { 32u32 } else if direction == .Rtl { mirrored_codepoint(codepoint) } else { codepoint }
+            let gid = loaded.face.glyph_id(cp)
+            if (codepoint != 0x200C && codepoint != 0x200D) || gid.value != 0 {
+                ids.push(gid)
+                indices.push(local)
+            }
+        }
+        local += utf8_length(codepoint)
+    }
+    let (glyph_ids, clusters) = loaded.face.apply_ligatures(move ids, move indices)
+    let glyphs: Vec<ShapedGlyph> = Vec.with_capacity<ShapedGlyph>(glyph_ids.len())
+    let visual_x = 0.0f32
+    let base: Option<GlyphId> = .None
+    let base_x = 0.0f32
+    let base_index: u64 = 0
+    let has_kern = loaded.face.has_kerning()
+    for i in 0..glyph_ids.len() {
+        let gid = glyph_ids[i]
+        let index = clusters[i]
+        let end = if i + 1 < clusters.len() { clusters[i + 1] } else { span.end }
+        let cp = scalar_value(text, index)
+        if is_combining_mark(cp) {
+            let x = visual_x
+            let y = 0.0f32
+            if base is .Some(previous) {
+                let (dx, dy) = loaded.face.mark_offset(previous, gid)
+                x = base_x + dx.to_f32() * scale
+                y = -dy.to_f32() * scale
+                glyphs[base_index].cluster_len = (end - glyphs[base_index].index).to_u32()
+            }
+            glyphs.push(glyph_for_layout(mut system.atlas, loaded, cache, font_size, gid, index, end, cp, x, y, 0.0))
+        } else {
+            if has_kern {
+                if base is .Some(previous) { visual_x += loaded.face.kerning(previous, gid).to_f32() * scale }
+            }
+            let width = loaded.face.advance_width(gid).to_f32() * scale * (if cp == 9 { 4.0 } else { 1.0 })
+            base = .Some(gid)
+            base_x = visual_x
+            base_index = glyphs.len()
+            glyphs.push(glyph_for_layout(mut system.atlas, loaded, cache, font_size, gid, index, end, cp, visual_x, 0.0, width))
+            visual_x += width
+        }
+    }
+    if direction == .Rtl {
+        let reversed: Vec<ShapedGlyph> = Vec.with_capacity<ShapedGlyph>(glyphs.len())
+        let i = glyphs.len()
+        while i > 0 {
+            let end = i
+            i -= 1
+            while i > 0 && glyphs[i].advance.value == 0.0 { i -= 1 }
+            let x = glyphs[i].position.x.value
+            let shift = origin + visual_x - x * 2.0 - glyphs[i].advance.value
+            for j in i..end {
+                let glyph = glyphs[j]
+                glyph.position.x = px(glyph.position.x.value + shift)
+                reversed.push(glyph)
+            }
+        }
+        glyphs = move reversed
+    } else if origin != 0.0 {
+        for i in 0..glyphs.len() { glyphs[i].position.x = px(glyphs[i].position.x.value + origin) }
+    }
+    let font = span.requested.clone()
+    if loaded.family != font.family {
+        font = Font { family: loaded.family.clone(), weight: loaded.weight, style: loaded.style }
+    }
+    (ShapedRun { font, glyphs, underline: span.underline, direction }, visual_x, ascent, descent)
+}
+
+priv fn shape_font_line(mut system: TextSystem, text: str, font_size: Pixels, runs: Vec<FontRun>) -> ShapedLine {
+    let (direction, bidi_runs) = bidi_line(text, .None)
+    let shaped: Vec<ShapedRun> = []
+    let x = 0.0f32
+    let ascent = 0.0f32
+    let descent = 0.0f32
+    for bidi in bidi_runs {
+        let spans = shape_spans(system, text, bidi, runs)
+        for i in 0..spans.len() {
+            let span = if bidi.direction == .Rtl { spans.len() - i - 1 } else { i }
+            let (run, width, a, d) = shape_span(mut system, text, spans[span], font_size, bidi.direction, x)
+            x += width
+            ascent = std.num.max(ascent, a)
+            descent = std.num.max(descent, d)
+            if !run.glyphs.is_empty() { shaped.push(run) }
+        }
+    }
+    if text.is_empty() {
+        let font = if runs.is_empty() { Font {} } else { runs[0].font.clone() }
+        let idx = resolve_font_index(system, font)
+        let scale = font_size.value / system.fonts[idx].face.units_per_em.to_f32()
+        ascent = system.fonts[idx].face.ascent.to_f32() * scale
+        descent = -system.fonts[idx].face.descent.to_f32() * scale
+    }
+    ShapedLine { text: text.clone(), font_size, width: px(x), ascent: px(ascent), descent: px(descent), runs: shaped, direction }
+}
+
+priv fn line_longest_word(line: ShapedLine) -> f32 {
+    let longest = 0.0f32
+    let start = 0.0f32
+    for run in line.runs {
+        for glyph in run.glyphs {
+            if glyph.index < line.text.len() && text_break(line.text.byte(glyph.index)) {
+                longest = std.num.max(longest, glyph.position.x.value - start)
+                start = glyph.position.x.value + glyph.advance.value
+            }
+        }
+    }
+    std.num.max(longest, line.width.value - start)
+}
+
+priv fn shape_plain_ascii(mut system: TextSystem, text: str, font: Font, font_size: Pixels, underline: bool, idx: u64) -> Option<ShapedLine> {
+    let loaded = system.fonts.get_view(idx) ?? return .None
+    if loaded.face.has_ligatures() || !ascii_single_line(text) { return .None }
+    let scale = font_size.value / loaded.face.units_per_em.to_f32()
+    let cache = system.atlas.size_cache_index(loaded.id, font_size.value)
+    let has_kern = loaded.face.has_kerning()
+    let glyphs: Vec<ShapedGlyph> = Vec.with_capacity<ShapedGlyph>(text.len())
+    let x = 0.0f32
+    let prev: Option<GlyphId> = .None
+    for i in 0..text.len() {
+        let cp = text.byte(i).to_u32()
+        let id = loaded.face.glyph_id(if cp == 9 { 32u32 } else { cp })
+        if id.value == 0 && system.fonts.len() > 1 { return .None }
         if has_kern {
-            if prev_glyph is .Some(prev) {
-                let kern = system.fonts[active_font_idx].face.kerning(prev, gid)
-                if kern != 0 { x += kern.to_f32() * scale }
-            }
+            if prev is .Some(previous) { x += loaded.face.kerning(previous, id).to_f32() * scale }
         }
-        let adv_units = system.fonts[active_font_idx].face.advance_width(gid)
-        let width = adv_units.to_f32() * scale * (if codepoint == 9 { 4.0 } else { 1.0 })
-        let tile = AtlasTileId { texture_id: GLYPH_ATLAS_BASE_TEXTURE_ID, tile_id: 0 }
-        let bitmap_offset = point(px(0.0), px(0.0))
-        let bitmap_size = size(px(0.0), px(0.0))
-        if codepoint != 32 && codepoint != 9 {
-            let atlas_tile = system.atlas.get_or_rasterize_cached(size_cache_idx, active_font_id, system.fonts[active_font_idx].face, gid, font_size.value)
-            tile = atlas_tile.tile
-            bitmap_offset = point(px(atlas_tile.offset_x.to_f32()), px(atlas_tile.offset_y.to_f32()))
-            bitmap_size = size(px(atlas_tile.width.to_f32()), px(atlas_tile.height.to_f32()))
-        }
-        glyphs.push(ShapedGlyph {
-            id: gid,
-            index,
-            position: point(px(x), px(0.0)),
-            advance: px(width),
-            tile,
-            bitmap_offset,
-            bitmap_size
-        })
-        prev_glyph = .Some(gid)
-        index += utf8_length(codepoint)
+        let width = loaded.face.advance_width(id).to_f32() * scale * (if cp == 9 { 4.0 } else { 1.0 })
+        glyphs.push(glyph_for_layout(mut system.atlas, loaded, cache, font_size, id, i, i + 1, cp, x, 0.0, width))
+        prev = .Some(id)
         x += width
     }
-    if !glyphs.is_empty() {
-        shaped.push(ShapedRun { font: active.font.clone(), glyphs, underline: active.underline })
-    }
-    if !has_metrics {
-        max_ascent = system.fonts[active_font_idx].face.ascent.to_f32() * scale
-        max_descent = (-system.fonts[active_font_idx].face.descent.to_i32()).to_f32() * scale
-    }
-    ShapedLine {
-        text: text.clone(), font_size, width: px(x),
-        ascent: px(max_ascent),
-        descent: px(max_descent),
-        runs: shaped
-    }
+    let shaped: Vec<ShapedRun> = if glyphs.is_empty() { [] } else { [ShapedRun { font: font.clone(), glyphs, underline }] }
+    .Some(ShapedLine { text: text.clone(), font_size, width: px(x), ascent: px(loaded.face.ascent.to_f32() * scale), descent: px(-loaded.face.descent.to_f32() * scale), runs: shaped })
 }
 
 pub fn TextSystem.shape_line(mut system: TextSystem, text: str, font_size: Pixels, runs: Vec<FontRun>) -> ShapedLine {
@@ -722,27 +930,34 @@ pub fn TextSystem.wrap_line(mut system: TextSystem, text: str, font_size: Pixels
     let word_start: u64 = 0
     let word_x: f32 = 0.0
     let after_space = false
+    let glyphs: Vec<ShapedGlyph> = []
     for run in line.runs {
         for glyph in run.glyphs {
-            if glyph.index >= text.len() { continue }
-            let x = glyph.position.x.value
-            let space = text_break(text.byte(glyph.index))
-            if after_space && !space {
-                word_start = glyph.index
-                word_x = x
-            }
-            if !space && glyph.index > start && x + glyph.advance.value - start_x > wrap_width.value {
-                if word_start > start && x + glyph.advance.value - word_x <= wrap_width.value {
-                    start = word_start
-                    start_x = word_x
-                } else {
-                    start = glyph.index
-                    start_x = x
-                }
-                wrap_boundaries.push(start)
-            }
-            after_space = space
+            if glyph.index < text.len() && glyph.advance.value != 0.0 { glyphs.push(glyph) }
         }
+    }
+    let bidi = line_has_rtl(line)
+    if bidi { glyphs.sort_by(|a, b| a.index.cmp(b.index)) }
+    let logical_x = 0.0f32
+    for glyph in glyphs {
+        let x = if bidi { logical_x } else { glyph.position.x.value }
+        let space = text_break(text.byte(glyph.index))
+        if after_space && !space && is_grapheme_boundary(text, glyph.index) {
+            word_start = glyph.index
+            word_x = x
+        }
+        if !space && glyph.index > start && x + glyph.advance.value - start_x > wrap_width.value && is_grapheme_boundary(text, glyph.index) {
+            if word_start > start && x + glyph.advance.value - word_x <= wrap_width.value {
+                start = word_start
+                start_x = word_x
+            } else {
+                start = glyph.index
+                start_x = x
+            }
+            wrap_boundaries.push(start)
+        }
+        after_space = space
+        logical_x += glyph.advance.value
     }
     WrappedLine { line, wrap_boundaries }
 }

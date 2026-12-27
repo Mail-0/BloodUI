@@ -57,6 +57,8 @@ pub struct RasterizedGlyph {
     pub offset_x: i32
     pub offset_y: i32
     pub pixels: Vec<u8>
+    pub is_color: bool = false
+    pub rgba_pixels: Vec<u8> = []
 }
 
 pub struct FontFace {
@@ -66,6 +68,7 @@ pub struct FontFace {
     pub descent: i16
     pub line_gap: i16
     pub num_glyphs: u16
+    pub is_color: bool = false
     priv num_hmetrics: u16
     priv index_to_loc_format: i16
     priv hmtx_offset: u64
@@ -78,6 +81,14 @@ pub struct FontFace {
     priv kern_tables: Vec<KernSubtable>
     priv ascii_glyph_ids: Vec<u32>
     priv advance_widths: Vec<i32>
+    priv ligatures: Vec<LayoutLookup>
+    priv pairs: Vec<LayoutLookup>
+    priv marks: Vec<LayoutLookup>
+    priv sbix: Option<FontTable>
+    priv cbdt: Option<FontTable>
+    priv cblc: Option<FontTable>
+    priv colr: Option<FontTable>
+    priv cpal: Option<FontTable>
 }
 
 priv fn read_u16_be(data: Vec<u8>, off: u64) -> u16 {
@@ -97,9 +108,9 @@ priv fn tag_matches(data: Vec<u8>, off: u64, a: u8, b: u8, c: u8, d: u8) -> bool
     data[off] == a && data[off + 1] == b && data[off + 2] == c && data[off + 3] == d
 }
 
-priv fn find_table(data: Vec<u8>, num_tables: u64, a: u8, b: u8, c: u8, d: u8) -> Option<FontTable> {
+priv fn find_table(data: Vec<u8>, directory: u64, num_tables: u64, a: u8, b: u8, c: u8, d: u8) -> Option<FontTable> {
     for i in 0..num_tables {
-        let rec = 12 + i * 16
+        let rec = directory + 12 + i * 16
         if rec + 16 > data.len() { return .None }
         if tag_matches(data, rec, a, b, c, d) {
             let offset = read_u32_be(data, rec + 8).to_u64()
@@ -179,18 +190,32 @@ priv fn parse_kern_tables(data: Vec<u8>, table: FontTable) -> Vec<KernSubtable> 
 
 pub fn FontFace.from_bytes(move data: Vec<u8>) -> FontFace fails { FontError } {
     if data.len() < 12 { fail .InvalidFont }
-    let sfnt = read_u32_be(data, 0)
+    let directory: u64 = 0
+    if read_u32_be(data, 0) == 0x74746366u32 {
+        if data.len() < 16 || read_u32_be(data, 8) == 0 { fail .InvalidFont }
+        directory = read_u32_be(data, 12).to_u64()
+    }
+    if directory + 12 > data.len() { fail .InvalidFont }
+    let sfnt = read_u32_be(data, directory)
     if sfnt != 0x00010000u32 && sfnt != 0x74727565u32 { fail .UnsupportedFormat }
-    let num_tables = read_u16_be(data, 4).to_u64()
-    if 12 + num_tables * 16 > data.len() { fail .InvalidFont }
+    let num_tables = read_u16_be(data, directory + 4).to_u64()
+    if directory + 12 + num_tables * 16 > data.len() { fail .InvalidFont }
 
-    let .Some(head) = find_table(data, num_tables, 104, 101, 97, 100) else { fail .MissingTable }
-    let .Some(hhea) = find_table(data, num_tables, 104, 104, 101, 97) else { fail .MissingTable }
-    let .Some(maxp) = find_table(data, num_tables, 109, 97, 120, 112) else { fail .MissingTable }
-    let .Some(hmtx) = find_table(data, num_tables, 104, 109, 116, 120) else { fail .MissingTable }
-    let .Some(cmap) = find_table(data, num_tables, 99, 109, 97, 112) else { fail .MissingTable }
-    let .Some(loca) = find_table(data, num_tables, 108, 111, 99, 97) else { fail .MissingTable }
-    let .Some(glyf) = find_table(data, num_tables, 103, 108, 121, 102) else { fail .MissingTable }
+    let .Some(head) = find_table(data, directory, num_tables, 104, 101, 97, 100) else { fail .MissingTable }
+    let .Some(hhea) = find_table(data, directory, num_tables, 104, 104, 101, 97) else { fail .MissingTable }
+    let .Some(maxp) = find_table(data, directory, num_tables, 109, 97, 120, 112) else { fail .MissingTable }
+    let .Some(hmtx) = find_table(data, directory, num_tables, 104, 109, 116, 120) else { fail .MissingTable }
+    let .Some(cmap) = find_table(data, directory, num_tables, 99, 109, 97, 112) else { fail .MissingTable }
+    let empty = FontTable { offset: 0, length: 0 }
+    let loca = find_table(data, directory, num_tables, 108, 111, 99, 97) ?? empty
+    let glyf = find_table(data, directory, num_tables, 103, 108, 121, 102) ?? empty
+    let sbix = find_table(data, directory, num_tables, 115, 98, 105, 120)
+    let cbdt = find_table(data, directory, num_tables, 67, 66, 68, 84)
+    let cblc = find_table(data, directory, num_tables, 67, 66, 76, 67)
+    let colr = find_table(data, directory, num_tables, 67, 79, 76, 82)
+    let cpal = find_table(data, directory, num_tables, 67, 80, 65, 76)
+    let is_color = sbix.is_some() || (cbdt.is_some() && cblc.is_some()) || (colr.is_some() && cpal.is_some())
+    if !is_color && (loca.length == 0 || glyf.length == 0) { fail .MissingTable }
 
     if head.length < 54 || hhea.length < 36 || maxp.length < 6 || cmap.length < 4 { fail .InvalidFont }
 
@@ -230,9 +255,14 @@ pub fn FontFace.from_bytes(move data: Vec<u8>) -> FontFace fails { FontError } {
     let cmap_segments: Vec<CmapSegment> = if chosen_format == 4 { parse_cmap_format4(data, sub_off)? } else { [] }
     let cmap_groups: Vec<CmapGroup> = if chosen_format == 12 { parse_cmap_format12(data, sub_off)? } else { [] }
 
-    let kern_tables: Vec<KernSubtable> = if find_table(data, num_tables, 107, 101, 114, 110) is .Some(kern) {
+    let kern_tables: Vec<KernSubtable> = if find_table(data, directory, num_tables, 107, 101, 114, 110) is .Some(kern) {
         parse_kern_tables(data, kern)
     } else { [] }
+    let gsub = find_table(data, directory, num_tables, 71, 83, 85, 66)
+    let gpos = find_table(data, directory, num_tables, 71, 80, 79, 83)
+    let ligatures = layout_lookups(data, gsub, .Ligature)
+    let pairs = layout_lookups(data, gpos, .Pair)
+    let marks = layout_lookups(data, gpos, .Mark)
 
     let advance_widths: Vec<i32> = Vec.with_capacity<i32>(num_hmetrics.to_u64())
     for i in 0..num_hmetrics.to_u64() {
@@ -257,7 +287,7 @@ pub fn FontFace.from_bytes(move data: Vec<u8>) -> FontFace fails { FontError } {
         cmap_groups,
         kern_tables,
         ascii_glyph_ids: [],
-        advance_widths
+        advance_widths, is_color, sbix, cbdt, cblc, colr, cpal, ligatures, pairs, marks
     }
     let ascii: Vec<u32> = Vec.with_capacity<u32>(128)
     for cp in 0u32..128u32 {
@@ -267,7 +297,9 @@ pub fn FontFace.from_bytes(move data: Vec<u8>) -> FontFace fails { FontError } {
     face
 }
 
-pub fn FontFace.has_kerning(face: FontFace) -> bool { !face.kern_tables.is_empty() }
+pub fn FontFace.has_kerning(face: FontFace) -> bool { !face.kern_tables.is_empty() || !face.pairs.is_empty() }
+
+pub fn FontFace.has_glyph(face: FontFace, codepoint: u32) -> bool { face.glyph_id(codepoint).value != 0 }
 
 pub fn FontFace.from_file(path: str) -> FontFace needs { std.sys.Fs } fails { FontError } {
     let bytes = std.sys.Fs.read(path) catch { _ => fail .IoFailed }
@@ -344,6 +376,7 @@ pub fn FontFace.left_side_bearing(face: FontFace, glyph: GlyphId) -> i32 {
 }
 
 pub fn FontFace.kerning(face: FontFace, left: GlyphId, right: GlyphId) -> i32 {
+    if positioned_kerning(face.data, face.pairs, left, right) is .Some(value) { return value }
     if face.kern_tables.is_empty() { return 0 }
     let target = (left.value << 16) | (right.value & 0xFFFF)
     let total: i32 = 0
@@ -367,7 +400,264 @@ pub fn FontFace.kerning(face: FontFace, left: GlyphId, right: GlyphId) -> i32 {
     total
 }
 
+@derive(Copy, Eq)
+priv enum LayoutKind { Ligature, Pair, Mark }
+
+priv struct LayoutLookup {
+    end: u64
+    subtables: Vec<u64>
+}
+
+priv fn ot_u16(data: Vec<u8>, end: u64, at: u64) -> u64 {
+    if at + 2 <= end { read_u16_be(data, at).to_u64() } else { 0 }
+}
+
+priv fn layout_lookups(data: Vec<u8>, table: Option<FontTable>, kind: LayoutKind) -> Vec<LayoutLookup> {
+    let out: Vec<LayoutLookup> = []
+    let .Some(t) = table else { return out }
+    let end = t.offset + t.length
+    if t.length < 10 || read_u16_be(data, t.offset) != 1 { return out }
+    let features = t.offset + ot_u16(data, end, t.offset + 6)
+    let list = t.offset + ot_u16(data, end, t.offset + 8)
+    let count = ot_u16(data, end, list)
+    if list + 2 + count * 2 > end { return out }
+    let active = Vec.filled<bool>(count, false)
+    for i in 0..ot_u16(data, end, features) {
+        let rec = features + 2 + i * 6
+        if rec + 6 > end { break }
+        let tag = read_u32_be(data, rec)
+        let enabled = match kind {
+            .Ligature => tag == 0x6C696761 || tag == 0x636C6967 || tag == 0x726C6967,
+            .Pair => tag == 0x6B65726E,
+            .Mark => tag == 0x6D61726B,
+        }
+        if !enabled { continue }
+        let feature = features + ot_u16(data, end, rec + 4)
+        for j in 0..ot_u16(data, end, feature + 2) {
+            let at = feature + 4 + j * 2
+            if at + 2 > end { break }
+            let idx = ot_u16(data, end, at)
+            if idx < count { active[idx] = true }
+        }
+    }
+    let wanted: u64 = if kind == .Pair { 2 } else { 4 }
+    let extension: u64 = if kind == .Ligature { 7 } else { 9 }
+    for i in 0..count {
+        if !active[i] { continue }
+        let lookup = list + ot_u16(data, end, list + 2 + i * 2)
+        let ty = ot_u16(data, end, lookup)
+        if ty != wanted && ty != extension { continue }
+        let subtables: Vec<u64> = []
+        for j in 0..ot_u16(data, end, lookup + 4) {
+            let at = lookup + 6 + j * 2
+            if at + 2 > end { break }
+            let sub = lookup + ot_u16(data, end, at)
+            if ty == extension {
+                if sub + 8 > end || ot_u16(data, end, sub) != 1 || ot_u16(data, end, sub + 2) != wanted { continue }
+                sub += read_u32_be(data, sub + 4).to_u64()
+            }
+            if sub + 6 <= end { subtables.push(sub) }
+        }
+        if !subtables.is_empty() { out.push(LayoutLookup { end, subtables }) }
+    }
+    out
+}
+
+priv fn ot_coverage(data: Vec<u8>, end: u64, at: u64, glyph: GlyphId) -> Option<u64> {
+    let format = ot_u16(data, end, at)
+    if format != 1 && format != 2 { return .None }
+    let stride: u64 = if format == 1 { 2 } else { 6 }
+    let lo: u64 = 0
+    let hi = ot_u16(data, end, at + 2)
+    if at + 4 + hi * stride > end { return .None }
+    let id = glyph.value.to_u64()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let rec = at + 4 + mid * stride
+        let first = ot_u16(data, end, rec)
+        let last = if format == 1 { first } else { ot_u16(data, end, rec + 2) }
+        if id < first { hi = mid }
+        else if id > last { lo = mid + 1 }
+        else { return .Some(if format == 1 { mid } else { ot_u16(data, end, rec + 4) + id - first }) }
+    }
+    .None
+}
+
+priv fn ot_class(data: Vec<u8>, end: u64, at: u64, glyph: GlyphId) -> u64 {
+    let id = glyph.value.to_u64()
+    match ot_u16(data, end, at) {
+        1 => {
+            let start = ot_u16(data, end, at + 2)
+            let count = ot_u16(data, end, at + 4)
+            if id >= start && id - start < count { return ot_u16(data, end, at + 6 + (id - start) * 2) }
+        }
+        2 => {
+            let lo: u64 = 0
+            let hi = ot_u16(data, end, at + 2)
+            if at + 4 + hi * 6 > end { return 0 }
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                let rec = at + 4 + mid * 6
+                if id < ot_u16(data, end, rec) { hi = mid }
+                else if id > ot_u16(data, end, rec + 2) { lo = mid + 1 }
+                else { return ot_u16(data, end, rec + 4) }
+            }
+        }
+        _ => {}
+    }
+    0
+}
+
+priv fn ot_ligature(data: Vec<u8>, lookup: LayoutLookup, glyphs: Vec<GlyphId>, start: u64) -> Option<(GlyphId, u64)> {
+    let end = lookup.end
+    for sub in lookup.subtables {
+        if ot_u16(data, end, sub) != 1 { continue }
+        let covered = ot_coverage(data, end, sub + ot_u16(data, end, sub + 2), glyphs[start])
+        let .Some(slot) = covered else { continue }
+        let set_offset = sub + 6 + slot * 2
+        if slot >= ot_u16(data, end, sub + 4) || set_offset + 2 > end { continue }
+        let set = sub + ot_u16(data, end, set_offset)
+        for i in 0..ot_u16(data, end, set) {
+            let at = set + 2 + i * 2
+            if at + 2 > end { break }
+            let lig = set + ot_u16(data, end, at)
+            let count = ot_u16(data, end, lig + 2)
+            if count < 2 || start + count > glyphs.len() || lig + 2 + count * 2 > end { continue }
+            let matches = for j in 1..count {
+                if glyphs[start + j].value.to_u64() != ot_u16(data, end, lig + 2 + j * 2) { break false }
+            } else { true }
+            if matches { return .Some((GlyphId { value: ot_u16(data, end, lig).to_u32() }, count)) }
+        }
+    }
+    .None
+}
+
+pub fn FontFace.has_ligatures(face: FontFace) -> bool { !face.ligatures.is_empty() }
+
+pub fn FontFace.apply_ligatures(face: FontFace, move glyphs: Vec<GlyphId>, move indices: Vec<u64>) -> (Vec<GlyphId>, Vec<u64>) {
+    if glyphs.len() != indices.len() || glyphs.len() < 2 { return (move glyphs, move indices) }
+    for lookup in face.ligatures {
+        let next: Vec<GlyphId> = Vec.with_capacity<GlyphId>(glyphs.len())
+        let clusters: Vec<u64> = Vec.with_capacity<u64>(indices.len())
+        let i: u64 = 0
+        while i < glyphs.len() {
+            clusters.push(indices[i])
+            if ot_ligature(face.data, lookup, glyphs, i) is .Some((glyph, count)) {
+                next.push(glyph)
+                i += count
+            } else {
+                next.push(glyphs[i])
+                i += 1
+            }
+        }
+        glyphs = move next
+        indices = move clusters
+    }
+    (move glyphs, move indices)
+}
+
+priv fn value_size(format: u64) -> u64 {
+    let size: u64 = 0
+    for i in 0..8u64 {
+        if (format & (1u64 << i)) != 0 { size += 2 }
+    }
+    size
+}
+
+priv fn value_xadvance(data: Vec<u8>, end: u64, at: u64, format: u64) -> i32 {
+    if (format & 4) == 0 { return 0 }
+    let pos = at + value_size(format & 3)
+    if pos + 2 > end { return 0 }
+    read_i16_be(data, pos).to_i32()
+}
+
+priv fn pair_value(data: Vec<u8>, end: u64, sub: u64, left: GlyphId, right: GlyphId) -> Option<i32> {
+    if sub + 10 > end { return .None }
+    let coverage = ot_coverage(data, end, sub + ot_u16(data, end, sub + 2), left)
+    let .Some(slot) = coverage else { return .None }
+    let format1 = ot_u16(data, end, sub + 4)
+    let format2 = ot_u16(data, end, sub + 6)
+    if format1 > 255 || format2 > 255 { return .None }
+    let sizes = value_size(format1) + value_size(format2)
+    match ot_u16(data, end, sub) {
+        1 => {
+            let offset = sub + 10 + slot * 2
+            if slot >= ot_u16(data, end, sub + 8) || offset + 2 > end { return .None }
+            let set = sub + ot_u16(data, end, offset)
+            let stride = 2 + sizes
+            let lo: u64 = 0
+            let hi = ot_u16(data, end, set)
+            if set + 2 + hi * stride > end { return .None }
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                let at = set + 2 + mid * stride
+                let id = ot_u16(data, end, at).to_u32()
+                if right.value < id { hi = mid }
+                else if right.value > id { lo = mid + 1 }
+                else { return .Some(value_xadvance(data, end, at + 2, format1)) }
+            }
+        }
+        2 => {
+            if sub + 16 > end { return .None }
+            let c1 = ot_class(data, end, sub + ot_u16(data, end, sub + 8), left)
+            let c2 = ot_class(data, end, sub + ot_u16(data, end, sub + 10), right)
+            let n2 = ot_u16(data, end, sub + 14)
+            if c1 >= ot_u16(data, end, sub + 12) || c2 >= n2 { return .None }
+            let at = sub + 16 + (c1 * n2 + c2) * sizes
+            if at + sizes <= end { return .Some(value_xadvance(data, end, at, format1)) }
+        }
+        _ => {}
+    }
+    .None
+}
+
+priv fn positioned_kerning(data: Vec<u8>, pairs: Vec<LayoutLookup>, left: GlyphId, right: GlyphId) -> Option<i32> {
+    let found = false
+    let total: i32 = 0
+    for lookup in pairs {
+        for sub in lookup.subtables {
+            if pair_value(data, lookup.end, sub, left, right) is .Some(value) {
+                found = true
+                total += value
+                break
+            }
+        }
+    }
+    if found { .Some(total) } else { .None }
+}
+
+priv fn mark_attachment(data: Vec<u8>, end: u64, sub: u64, base: GlyphId, mark: GlyphId) -> Option<(i16, i16)> {
+    if sub + 12 > end || ot_u16(data, end, sub) != 1 { return .None }
+    let mark_slot = ot_coverage(data, end, sub + ot_u16(data, end, sub + 2), mark)
+    let base_slot = ot_coverage(data, end, sub + ot_u16(data, end, sub + 4), base)
+    let .Some(mi) = mark_slot else { return .None }
+    let .Some(bi) = base_slot else { return .None }
+    let classes = ot_u16(data, end, sub + 6)
+    let ma = sub + ot_u16(data, end, sub + 8)
+    let ba = sub + ot_u16(data, end, sub + 10)
+    let rec = ma + 2 + mi * 4
+    if mi >= ot_u16(data, end, ma) || bi >= ot_u16(data, end, ba) || rec + 4 > end { return .None }
+    let class = ot_u16(data, end, rec)
+    if class >= classes { return .None }
+    let bo = ot_u16(data, end, ba + 2 + (bi * classes + class) * 2)
+    let mo = ot_u16(data, end, rec + 2)
+    if bo == 0 || mo == 0 || ba + bo + 6 > end || ma + mo + 6 > end { return .None }
+    let x = read_i16_be(data, ba + bo + 2).to_i32() - read_i16_be(data, ma + mo + 2).to_i32()
+    let y = read_i16_be(data, ba + bo + 4).to_i32() - read_i16_be(data, ma + mo + 4).to_i32()
+    .Some((std.num.clamp(x, -32768, 32767).to_i16(), std.num.clamp(y, -32768, 32767).to_i16()))
+}
+
+pub fn FontFace.mark_offset(face: FontFace, base: GlyphId, mark: GlyphId) -> (i16, i16) {
+    for lookup in face.marks {
+        for sub in lookup.subtables {
+            if mark_attachment(face.data, lookup.end, sub, base, mark) is .Some(offset) { return offset }
+        }
+    }
+    (0i16, 0i16)
+}
+
 priv fn glyph_data_range(face: FontFace, glyph: GlyphId) -> Option<(u64, u64)> {
+    if face.glyf_length == 0 { return .None }
     let gid = glyph.value.to_u64()
     if gid >= face.num_glyphs.to_u64() { return .None }
     let (start, end): (u64, u64) = if face.index_to_loc_format == 0 {
@@ -608,7 +898,215 @@ priv fn collect_glyph_edges(
     }
 }
 
+priv fn bitmap_color_glyph(data: Vec<u8>, start: u64, end: u64, scale: f32, x: i32, y: i32, bottom_origin: bool) -> Option<RasterizedGlyph> {
+    if start >= end || end > data.len() { return .None }
+    let bitmap = try { decode_image_bytes(data.view_of()[start..end])? } catch { AssetError.InvalidImage | AssetError.InvalidSvg | AssetError.InvalidBitmap | AssetError.UploadFailed => return .None }
+    if bitmap.width == 0 || bitmap.height == 0 { return .None }
+    let w = (bitmap.width.to_f32() * scale + 0.5).floor()
+    let h = (bitmap.height.to_f32() * scale + 0.5).floor()
+    if w < 1.0 || h < 1.0 || w > 512.0 || h > 512.0 { return .None }
+    let width = w.to_u64()
+    let height = h.to_u64()
+    let rgba_pixels: Vec<u8> = Vec.with_capacity<u8>(width * height * 4)
+    let pixels: Vec<u8> = Vec.with_capacity<u8>(width * height)
+    for row in 0..height {
+        for col in 0..width {
+            let src = ((row * bitmap.height.to_u64() / height) * bitmap.width.to_u64() + col * bitmap.width.to_u64() / width) * 4
+            for k in 0..4u64 { rgba_pixels.push(bitmap.pixels[src + k]) }
+            pixels.push(bitmap.pixels[src + 3])
+        }
+    }
+    .Some(RasterizedGlyph {
+        width: width.to_u32(), height: height.to_u32(), offset_x: (x.to_f32() * scale).floor().to_i32(),
+        offset_y: (-y.to_f32() * scale).floor().to_i32() - (if bottom_origin { height.to_i32() } else { 0 }),
+        pixels, rgba_pixels, is_color: true
+    })
+}
+
+priv fn strike_score(ppem: u64, font_size: f32) -> f32 {
+    let delta = ppem.to_f32() - font_size
+    if delta < 0.0 { -delta } else { delta }
+}
+
+priv fn sbix_glyph(face: FontFace, table: FontTable, glyph: GlyphId, font_size: f32) -> Option<RasterizedGlyph> {
+    let data = face.data
+    let end = table.offset + table.length
+    if table.length < 8 || glyph.value >= face.num_glyphs.to_u32() { return .None }
+    let count = read_u32_be(data, table.offset + 4).to_u64()
+    if table.offset + 8 + count * 4 > end { return .None }
+    let best: Option<(u64, u64, u64)> = .None
+    let best_score = 100000.0f32
+    for i in 0..count {
+        let strike = table.offset + read_u32_be(data, table.offset + 8 + i * 4).to_u64()
+        let at = strike + 4 + glyph.value.to_u64() * 4
+        if at + 8 > end { continue }
+        let ppem = ot_u16(data, end, strike)
+        if ppem == 0 || strike_score(ppem, font_size) >= best_score { continue }
+        let lo = strike + read_u32_be(data, at).to_u64()
+        let hi = strike + read_u32_be(data, at + 4).to_u64()
+        if lo + 8 >= hi || hi > end { continue }
+        if !tag_matches(data, lo + 4, 112, 110, 103, 32) && !tag_matches(data, lo + 4, 106, 112, 103, 32) { continue }
+        best = .Some((lo, hi, ppem))
+        best_score = strike_score(ppem, font_size)
+    }
+    let .Some((lo, hi, ppem)) = best else { return .None }
+    bitmap_color_glyph(data, lo + 8, hi, font_size / ppem.to_f32(), read_i16_be(data, lo).to_i32(), read_i16_be(data, lo + 2).to_i32(), true)
+}
+
+priv fn color_index_record(data: Vec<u8>, end: u64, array: u64, count: u64, gid: u64) -> Option<(u64, u64)> {
+    if array + count * 8 > end { return .None }
+    for i in 0..count {
+        let at = array + i * 8
+        let first = ot_u16(data, end, at)
+        let last = ot_u16(data, end, at + 2)
+        if first <= gid && gid <= last {
+            return .Some((array + read_u32_be(data, at + 4).to_u64(), gid - first))
+        }
+    }
+    .None
+}
+
+priv fn cbdt_glyph(face: FontFace, locations: FontTable, images: FontTable, glyph: GlyphId, font_size: f32) -> Option<RasterizedGlyph> {
+    let data = face.data
+    let end = locations.offset + locations.length
+    let image_end = images.offset + images.length
+    if locations.length < 8 { return .None }
+    let count = read_u32_be(data, locations.offset + 4).to_u64()
+    if locations.offset + 8 + count * 48 > end { return .None }
+    let gid = glyph.value.to_u64()
+    let best: Option<(u64, u64, u64, u64)> = .None
+    let best_score = 100000.0f32
+    for i in 0..count {
+        let strike = locations.offset + 8 + i * 48
+        if gid < ot_u16(data, end, strike + 40) || gid > ot_u16(data, end, strike + 42) { continue }
+        let ppem = data[strike + 45].to_u64()
+        if ppem == 0 || strike_score(ppem, font_size) >= best_score { continue }
+        let array = locations.offset + read_u32_be(data, strike).to_u64()
+        let record = color_index_record(data, end, array, read_u32_be(data, strike + 8).to_u64(), gid)
+        let .Some((sub, relative)) = record else { continue }
+        if sub + 8 > end { continue }
+        let format = ot_u16(data, end, sub)
+        let image_format = ot_u16(data, end, sub + 2)
+        if image_format != 17 && image_format != 18 { continue }
+        if format != 1 && format != 3 { continue }
+        let step: u64 = if format == 1 { 4 } else { 2 }
+        let at = sub + 8 + relative * step
+        if at + step * 2 > end { continue }
+        let base = images.offset + read_u32_be(data, sub + 4).to_u64()
+        let lo = base + (if format == 1 { read_u32_be(data, at).to_u64() } else { ot_u16(data, end, at) })
+        let hi = base + (if format == 1 { read_u32_be(data, at + step).to_u64() } else { ot_u16(data, end, at + step) })
+        let metrics: u64 = if image_format == 17 { 5 } else { 8 }
+        if lo + metrics + 4 >= hi || hi > image_end { continue }
+        best = .Some((lo, hi, ppem, metrics))
+        best_score = strike_score(ppem, font_size)
+    }
+    let .Some((lo, hi, ppem, metrics)) = best else { return .None }
+    let start = lo + metrics + 4
+    let len = read_u32_be(data, lo + metrics).to_u64()
+    if start + len > hi { return .None }
+    bitmap_color_glyph(data, start, start + len, font_size / ppem.to_f32(), signed_byte(data[lo + 2]), signed_byte(data[lo + 3]), false)
+}
+
+priv fn signed_byte(value: u8) -> i32 {
+    let n = value.to_i32()
+    if n >= 128 { n - 256 } else { n }
+}
+
+priv struct ColorLayer {
+    bitmap: RasterizedGlyph
+    red: u64
+    green: u64
+    blue: u64
+    alpha: u64
+}
+
+priv fn colr_glyph(face: FontFace, colr: FontTable, cpal: FontTable, glyph: GlyphId, font_size: f32) -> Option<RasterizedGlyph> {
+    let data = face.data
+    let end = colr.offset + colr.length
+    let palette_end = cpal.offset + cpal.length
+    if colr.length < 14 || cpal.length < 14 { return .None }
+    let count = ot_u16(data, end, colr.offset + 2)
+    let records = colr.offset + read_u32_be(data, colr.offset + 4).to_u64()
+    let layer_records = colr.offset + read_u32_be(data, colr.offset + 8).to_u64()
+    if records + count * 6 > end { return .None }
+    let lo: u64 = 0
+    let hi = count
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if ot_u16(data, end, records + mid * 6) < glyph.value.to_u64() { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == count { return .None }
+    let rec = records + lo * 6
+    if ot_u16(data, end, rec) != glyph.value.to_u64() { return .None }
+    let first = ot_u16(data, end, rec + 2)
+    let n = ot_u16(data, end, rec + 4)
+    if first + n > ot_u16(data, end, colr.offset + 12) || layer_records + (first + n) * 4 > end || n > 256 { return .None }
+    let palette = cpal.offset + read_u32_be(data, cpal.offset + 8).to_u64()
+    let colors = ot_u16(data, palette_end, cpal.offset + 2)
+    let palette_first = ot_u16(data, palette_end, cpal.offset + 12)
+    let layers: Vec<ColorLayer> = []
+    let x0 = 0i32
+    let x1 = 0i32
+    let y0 = 0i32
+    let y1 = 0i32
+    for i in first..first + n {
+        let at = layer_records + i * 4
+        let layer_id = GlyphId { value: ot_u16(data, end, at).to_u32() }
+        let ci = ot_u16(data, end, at + 2)
+        let color = palette + (palette_first + ci) * 4
+        if ci != 65535 && (ci >= colors || color + 4 > palette_end) { continue }
+        let bitmap = rasterize_outline(face, layer_id, font_size)
+        if bitmap.width == 0 || bitmap.height == 0 { continue }
+        x0 = if layers.is_empty() { bitmap.offset_x } else { std.num.min(x0, bitmap.offset_x) }
+        y0 = if layers.is_empty() { bitmap.offset_y } else { std.num.min(y0, bitmap.offset_y) }
+        x1 = if layers.is_empty() { bitmap.offset_x + bitmap.width.to_i32() } else { std.num.max(x1, bitmap.offset_x + bitmap.width.to_i32()) }
+        y1 = if layers.is_empty() { bitmap.offset_y + bitmap.height.to_i32() } else { std.num.max(y1, bitmap.offset_y + bitmap.height.to_i32()) }
+        if ci == 65535 { layers.push(ColorLayer { bitmap, red: 0, green: 0, blue: 0, alpha: 255 }) }
+        else { layers.push(ColorLayer { bitmap, red: data[color + 2].to_u64(), green: data[color + 1].to_u64(), blue: data[color].to_u64(), alpha: data[color + 3].to_u64() }) }
+    }
+    if layers.is_empty() || x1 - x0 > 512 || y1 - y0 > 512 { return .None }
+    let width = (x1 - x0).to_u64()
+    let height = (y1 - y0).to_u64()
+    let rgba_pixels = Vec.filled<u8>(width * height * 4, 0)
+    let pixels = Vec.filled<u8>(width * height, 0)
+    for layer in layers {
+        let b = layer.bitmap
+        let w = b.width.to_u64()
+        for y in 0..b.height.to_u64() {
+            for x in 0..w {
+                let dst = (y + (b.offset_y - y0).to_u64()) * width + x + (b.offset_x - x0).to_u64()
+                let a = layer.alpha * b.pixels[y * w + x].to_u64() / 255
+                let old = pixels[dst].to_u64() * (255 - a) / 255
+                let total = a + old
+                if total == 0 { continue }
+                let colors_rgb = [layer.red, layer.green, layer.blue]
+                for k in 0..3u64 {
+                    rgba_pixels[dst * 4 + k] = ((colors_rgb[k] * a + rgba_pixels[dst * 4 + k].to_u64() * old) / total).to_u8()
+                }
+                pixels[dst] = total.to_u8()
+                rgba_pixels[dst * 4 + 3] = total.to_u8()
+            }
+        }
+    }
+    .Some(RasterizedGlyph { width: width.to_u32(), height: height.to_u32(), offset_x: x0, offset_y: y0, pixels, rgba_pixels, is_color: true })
+}
+
 pub fn FontFace.rasterize_glyph(face: FontFace, glyph: GlyphId, font_size: f32) -> RasterizedGlyph {
+    if face.is_color && font_size.is_finite() && font_size > 0.0 {
+        if face.sbix is .Some(t) {
+            if sbix_glyph(face, t, glyph, font_size) is .Some(bitmap) { return move bitmap }
+        }
+        if face.cblc is .Some(locations) && face.cbdt is .Some(images) {
+            if cbdt_glyph(face, locations, images, glyph, font_size) is .Some(bitmap) { return move bitmap }
+        }
+        if face.colr is .Some(colr) && face.cpal is .Some(cpal) {
+            if colr_glyph(face, colr, cpal, glyph, font_size) is .Some(bitmap) { return move bitmap }
+        }
+    }
+    rasterize_outline(face, glyph, font_size)
+}
+
+priv fn rasterize_outline(face: FontFace, glyph: GlyphId, font_size: f32) -> RasterizedGlyph {
     if !font_size.is_finite() || font_size <= 0.0 {
         return RasterizedGlyph { width: 0, height: 0, offset_x: 0, offset_y: 0, pixels: [] }
     }

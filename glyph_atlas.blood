@@ -15,6 +15,7 @@ pub struct GlyphAtlasTile {
     pub offset_y: i32
     pub width: u32
     pub height: u32
+    pub is_color: bool = false
 }
 
 pub struct GlyphAtlasPage {
@@ -22,6 +23,7 @@ pub struct GlyphAtlasPage {
     pub width: u32
     pub height: u32
     pub pixels: Vec<u8>
+    pub rgba_pixels: Vec<u8> = []
     priv cursor_x: u32 = 1
     priv cursor_y: u32 = 1
     priv shelf_height: u32 = 0
@@ -37,6 +39,7 @@ priv fn GlyphAtlasPage.new(texture_id: u64, width: u32, height: u32) -> GlyphAtl
 }
 
 pub fn GlyphAtlasPage.to_rgba(page: GlyphAtlasPage) -> Vec<u8> {
+    if !page.rgba_pixels.is_empty() { return page.rgba_pixels.clone() }
     let out: Vec<u8> = Vec.with_capacity<u8>(page.pixels.len() * 4)
     for alpha in page.pixels {
         out.push(255)
@@ -65,11 +68,21 @@ priv fn GlyphAtlasPage.allocate(mut page: GlyphAtlasPage, glyph: RasterizedGlyph
     let pw = page.width.to_u64()
     let gwu = gw.to_u64()
     let ghu = gh.to_u64()
+    if glyph.is_color && page.rgba_pixels.is_empty() {
+        page.rgba_pixels = page.to_rgba()
+    }
     for row in 0..ghu {
         let dst = (y.to_u64() + row) * pw + x.to_u64()
         let src = row * gwu
         for col in 0..gwu {
             page.pixels[dst + col] = glyph.pixels[src + col]
+            if !page.rgba_pixels.is_empty() {
+                let d = (dst + col) * 4
+                let s = (src + col) * 4
+                for channel in 0..4u64 {
+                    page.rgba_pixels[d + channel] = if glyph.is_color { glyph.rgba_pixels[s + channel] } else if channel == 3 { glyph.pixels[src + col] } else { 255 }
+                }
+            }
         }
     }
     .Some((x, y))
@@ -210,7 +223,8 @@ pub fn GlyphAtlas.get_or_rasterize(mut atlas: GlyphAtlas, font_id: u64, face: Fo
         offset_x: bitmap.offset_x,
         offset_y: bitmap.offset_y,
         width: bitmap.width,
-        height: bitmap.height
+        height: bitmap.height,
+        is_color: bitmap.is_color
     }
     atlas.entries.insert(key, entry)
     entry

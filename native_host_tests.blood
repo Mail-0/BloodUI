@@ -95,6 +95,36 @@ test "native event translation maps keyboard, focus and close and ignores unsupp
     assert translate_host_event(native_test_event(ui.engine.EV_KEY, 0, 0xD800, 0), 1.0).is_none()
 }
 
+test "native IME translation retains UTF-8 payloads and normalizes snapshot offsets" {
+    let raw = native_test_event(ui.engine.EV_PREEDIT, 6, 2, 99)
+    assert translate_host_event(raw, 1.0, "日本") is
+        .Some(.Ime(.Preedit { text: "日本", cursor: TextRange { start: 0, end: 6 } }))
+    assert translate_host_event(raw, 1.0).is_none()
+    let clear = native_test_event(ui.engine.EV_PREEDIT, 0, 0, 0)
+    let commit = native_test_event(ui.engine.EV_COMMIT, ui.engine.COMMIT_COMPOSED, 6, 0)
+    assert translate_host_event(clear, 1.0) is .Some(.Ime(.Cancel))
+    assert translate_host_event(commit, 1.0, "日本") is .Some(.Ime(.Commit("日本")))
+    assert translate_host_event(commit, 1.0).is_none()
+    assert native_ime_clear_before_commit(clear, commit)
+    assert !native_ime_clear_before_commit(raw, commit)
+    assert !native_ime_clear_before_commit(clear, native_test_event(ui.engine.EV_COMMIT, 0, 6, 0))
+}
+
+test "native window stores and clears the IME anchor without a live host" {
+    provide { ui.WindowHost } {
+        let bounds = native_test_bounds(0.0, 0.0, 40.0, 32.0)
+        let options = WindowOptions { bounds: .Windowed { bounds }, title: "IME", scale_factor: 2.0 }
+        let window = Window.new(WindowId { value: 0 }, options)?
+        let native = NativeWindow { handle: 0, window, pointer: point(px(0.0), px(0.0)) }
+        assert native.ime_anchor_rect().is_none()
+        let anchor = native_test_bounds(4.0, 6.0, 1.0, 24.0)
+        native.set_ime_anchor_rect(anchor)
+        assert native.ime_anchor_rect() == .Some(anchor)
+        native.clear_ime_anchor_rect()
+        assert native.ime_anchor_rect().is_none()
+    }
+}
+
 test "fast draw bands preserve painter order across overlapping and disjoint lanes" {
     let bands = FastDrawBands {}
     let no_clip = ui.Rect.new(0.0, 0.0, 0.0, 0.0)

@@ -130,3 +130,173 @@ test "system truetype font loading shapes proportional advances" {
         assert wide.width.value > thin.width.value
     }
 }
+
+
+priv fn fixture_write32(mut bytes: Vec<u8>, at: u64, value: u64) {
+    for i in 0..4u64 { bytes[at + i] = ((value >> ((3 - i) * 8)) & 255).to_u8() }
+}
+
+priv fn fixture_table(tag: str, data: Vec<u8>) -> Vec<u8> {
+    let bytes = embedded_mono_font_bytes()
+    let count = bytes[5].to_u64()
+    let out: Vec<u8> = []
+    for i in 0..12u64 { out.push(bytes[i]) }
+    out[5] = (count + 1).to_u8()
+    for i in 0..count {
+        let pos = 12 + i * 16
+        for j in 0..16u64 { out.push(bytes[pos + j]) }
+        let offset = (bytes[pos + 8].to_u64() << 24) | (bytes[pos + 9].to_u64() << 16) | (bytes[pos + 10].to_u64() << 8) | bytes[pos + 11].to_u64()
+        fixture_write32(mut out, pos + 8, offset + 16)
+    }
+    let record = out.len()
+    for i in 0..4u64 { out.push(tag.byte(i)) }
+    for _ in 0..12u64 { out.push(0) }
+    fixture_write32(mut out, record + 8, bytes.len() + 16)
+    fixture_write32(mut out, record + 12, data.len())
+    for i in record..bytes.len() { out.push(bytes[i]) }
+    for b in data { out.push(b) }
+    out
+}
+
+test "OpenType ligatures retain their starting byte cluster and ignore unrelated glyphs" {
+    let bytes: Vec<u8> = [0, 1, 0, 0, 0, 0, 0, 10, 0, 24, 0, 1, 108, 105, 103, 97, 0, 8, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4, 0, 4, 0, 0, 0, 1, 0, 8, 0, 1, 0, 18, 0, 1, 0, 8, 0, 1, 0, 4, 0, 34, 0, 2, 0, 35, 0, 1, 0, 1, 0, 34]
+    let face = FontFace.from_bytes(fixture_table("GSUB", bytes))?
+    let a = face.glyph_id(65)
+    let b = face.glyph_id(66)
+    assert a.value == 34 && b.value == 35
+    let (substituted, clusters) = face.apply_ligatures([a, b, b], [0, 1, 2])
+    assert substituted == [a, b] && clusters == [0, 2]
+    let (empty, empty_indices) = face.apply_ligatures([], [])
+    assert empty.is_empty() && empty_indices.is_empty()
+    let (unmatched, mismatched) = face.apply_ligatures([a, b], [0])
+    assert unmatched == [a, b] && mismatched == [0]
+    let system = TextSystem.new()
+    let _ = system.load_font_bytes("monospace", .Normal, .Normal, fixture_table("GSUB", bytes))?
+    let line = system.shape_line("ABB", px(20.0), [])
+    assert line.runs[0].glyphs.len() == 2
+    assert line.runs[0].glyphs[0].index == 0 && line.runs[0].glyphs[0].cluster_len == 2
+    assert line.runs[0].glyphs[1].index == 2
+}
+
+test "OpenType pair formats and mark anchors resolve signed positioning values" {
+    let format1: Vec<u8> = [0, 1, 0, 0, 0, 0, 0, 10, 0, 24, 0, 1, 107, 101, 114, 110, 0, 8, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4, 0, 2, 0, 0, 0, 1, 0, 8, 0, 1, 0, 18, 0, 4, 0, 0, 0, 1, 0, 12, 0, 1, 0, 37, 255, 156, 0, 1, 0, 1, 0, 36]
+    let format2: Vec<u8> = [0, 1, 0, 0, 0, 0, 0, 10, 0, 24, 0, 1, 107, 101, 114, 110, 0, 8, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4, 0, 2, 0, 0, 0, 1, 0, 8, 0, 2, 0, 24, 0, 4, 0, 0, 0, 30, 0, 38, 0, 2, 0, 2, 0, 0, 0, 0, 0, 0, 255, 156, 0, 1, 0, 1, 0, 36, 0, 1, 0, 36, 0, 1, 0, 1, 0, 1, 0, 37, 0, 1, 0, 1]
+    let mark: Vec<u8> = [0, 1, 0, 0, 0, 0, 0, 10, 0, 24, 0, 1, 109, 97, 114, 107, 0, 8, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4, 0, 4, 0, 0, 0, 1, 0, 8, 0, 1, 0, 12, 0, 18, 0, 1, 0, 24, 0, 36, 0, 1, 0, 1, 0, 37, 0, 1, 0, 1, 0, 36, 0, 1, 0, 0, 0, 6, 0, 1, 0, 20, 0, 30, 0, 1, 0, 4, 0, 1, 0, 200, 1, 44]
+    let a = GlyphId { value: 36 }
+    let b = GlyphId { value: 37 }
+    let face1 = FontFace.from_bytes(fixture_table("GPOS", format1))?
+    let face2 = FontFace.from_bytes(fixture_table("GPOS", format2))?
+    assert face1.kerning(a, b) == -100 && face2.kerning(a, b) == -100
+    assert face1.kerning(b, a) == 0 && face2.kerning(b, a) == 0
+    let face3 = FontFace.from_bytes(fixture_table("GPOS", mark))?
+    assert face3.mark_offset(a, b) == (180i16, 270i16)
+    assert face3.mark_offset(b, a) == (0i16, 0i16)
+    let malformed: Vec<u8> = [0, 1, 0, 0, 0, 0, 255, 255, 255, 255]
+    let invalid = FontFace.from_bytes(fixture_table("GPOS", malformed))?
+    assert invalid.kerning(a, b) == 0 && invalid.mark_offset(a, b) == (0i16, 0i16)
+    assert is_combining_mark(0x301) && is_combining_mark(0x5B0) && !is_combining_mark(65)
+}
+
+test "system OpenType font shapes latin ligatures, kerns pairs, and attaches combining marks" {
+    provide { std.sys.Host } {
+        let path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+        if !(std.sys.Fs.exists(path)?) { return }
+        let system = TextSystem.new()
+        let _ = system.load_font_file("sans-serif", .Normal, .Normal, path)?
+        let sans: Vec<FontRun> = [FontRun { len: 4, font: Font { family: "sans-serif" } }]
+        let ligature = system.shape_line("ffi", px(32.0), sans)
+        assert ligature.runs[0].glyphs.len() == 1
+        let kerned = system.shape_line("AV", px(32.0), sans)
+        let a = system.shape_line("A", px(32.0), sans)
+        let v = system.shape_line("V", px(32.0), sans)
+        assert kerned.width.value < a.width.value + v.width.value
+        let marked = system.shape_line("Á", px(32.0), sans)
+        assert marked.runs[0].glyphs.len() == 2
+        assert marked.runs[0].glyphs[1].advance == px(0.0) && marked.width == a.width
+        assert marked.runs[0].glyphs[1].position.x.value != 0.0
+    }
+}
+
+test "bidi resolves paragraph direction, numbers, isolates, and neutral punctuation" {
+    assert resolve_bidi_runs("", .None).is_empty()
+    assert resolve_bidi_runs("abc 123", .None) == [BidiRun { start: 0, end: 7, direction: .Ltr }]
+    assert resolve_bidi_runs("אבג", .None) == [BidiRun { start: 0, end: 6, direction: .Rtl }]
+    assert resolve_bidi_runs("مرحبا", .None) == [BidiRun { start: 0, end: 10, direction: .Rtl }]
+    assert resolve_bidi_runs("👩‍💻", .None) == [BidiRun { start: 0, end: 11, direction: .Ltr }]
+    assert resolve_bidi_runs("abc אב 12!", .None) == [
+        BidiRun { start: 0, end: 4, direction: .Ltr },
+        BidiRun { start: 9, end: 11, direction: .Ltr },
+        BidiRun { start: 4, end: 9, direction: .Rtl },
+        BidiRun { start: 11, end: 12, direction: .Ltr }
+    ]
+    let isolated = resolve_bidi_runs("a ⁧אב⁩ b", .None)
+    assert isolated.len() == 3 && isolated[1] == BidiRun { start: 5, end: 9, direction: .Rtl }
+    let forced = resolve_bidi_runs("(abc)", .Some(.Rtl))
+    assert forced.len() == 3 && forced[0].start == 4 && forced[1].direction == .Ltr
+}
+
+test "bidi caret positions and wrapping keep logical UTF-8 byte indices" {
+    let system = TextSystem.new()
+    let _ = system.load_embedded_font()?
+    let rtl = system.shape_line("אבג", px(16.0), [])
+    assert rtl.direction == .Rtl && rtl.runs[0].direction == .Rtl
+    assert rtl.runs[0].glyphs[0].index == 4
+    assert rtl.x_for_index(0) == rtl.width && rtl.x_for_index(6) == px(0.0)
+    assert rtl.closest_index_for_x(px(0.0)) == 6
+    assert rtl.closest_index_for_x(rtl.width) == 0
+    assert rtl.index_for_x(px(0.0)) == .Some(4)
+    let mixed = system.shape_line("ab אב 12", px(16.0), [])
+    assert mixed.direction == .Ltr
+    assert mixed.x_for_index(3).value > mixed.x_for_index(5).value
+    let wrapped = system.wrap_line("אבגד", px(16.0), [], px(14.0))
+    assert wrapped.wrap_boundaries == [2, 4, 6]
+}
+
+test "bitmap color glyphs cache straight RGBA and do not change monochrome tiles" {
+    let embedded = FontFace.from_bytes(embedded_mono_font_bytes())?
+    let gid = embedded.glyph_id(65)
+    let n = embedded.num_glyphs.to_u64()
+    let table = Vec.filled<u8>(16 + (n + 1) * 4, 0)
+    table[1] = 1
+    table[7] = 1
+    table[11] = 12
+    table[13] = 16
+    let record = table.len()
+    for i in 0..n + 1 {
+        let off = record - 12 + (if i > gid.value.to_u64() { 70 + 8 } else { 0 })
+        fixture_write32(mut table, 16 + i * 4, off)
+    }
+    for b in [0u8, 0, 0, 0, 112, 110, 103, 32] { table.push(b) }
+    let png: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 56, 161, 224, 240, 31, 0, 5, 4, 2, 40, 168, 98, 183, 180, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]
+    for b in png { table.push(b) }
+    let color = FontFace.from_bytes(fixture_table("sbix", table))?
+    assert color.is_color && !embedded.is_color
+    let atlas = GlyphAtlas.with_page_size(64)
+    let mono = atlas.get_or_rasterize(1, embedded, gid, 16.0)
+    let tile = atlas.get_or_rasterize(2, color, gid, 16.0)
+    assert tile.is_color && tile.width == 1 && !mono.is_color
+    assert atlas.get_or_rasterize(2, color, gid, 16.0) == tile
+    assert atlas.rasterized_count == 2 && atlas.cache_hits == 1
+    let .Some(page) = atlas.page(0) else { assert false; return }
+    let rgba = page.to_rgba()
+    let at = (tile.atlas_bounds.position.y.value.to_u64() * page.width.to_u64() + tile.atlas_bounds.position.x.value.to_u64()) * 4
+    assert rgba[at] == 200 && rgba[at + 1] == 32 && rgba[at + 2] == 64 && rgba[at + 3] == 255
+}
+
+test "per-codepoint font fallback splits runs and preserves the line cache" {
+    provide { std.sys.Host } {
+        let path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+        if !(std.sys.Fs.exists(path)?) { return }
+        let system = TextSystem.new()
+        let _ = system.load_embedded_font()?
+        let _ = system.load_font_file("DejaVu Sans", .Normal, .Normal, path)?
+        let line = system.shape_line("aΩa", px(16.0), [])
+        assert line.runs.len() == 3
+        assert line.runs[0].font.family == "monospace" && line.runs[1].font.family == "DejaVu Sans"
+        assert line.runs[1].glyphs[0].id.value != 0 && line.runs[2].glyphs[0].index == 3
+        let _ = system.shape_line("aΩa", px(16.0), [])
+        assert system.line_cache_hits == 1
+        let missing = system.shape_line("͸", px(16.0), [])
+        assert missing.runs.len() == 1 && missing.runs[0].glyphs[0].id.value == 0
+    }
+}

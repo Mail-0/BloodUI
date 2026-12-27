@@ -69,6 +69,11 @@ pub fn TestAppContext.resize_window(mut cx: TestAppContext, id: WindowId, viewpo
     provide { HeadlessHost } { PlatformHost.resize(mut cx.windows[id.value], viewport)? }
 }
 
+pub fn TestAppContext.simulate_ime_event(mut cx: TestAppContext, id: WindowId, event: ImeEvent) -> bool fails { WindowError } {
+    if id.value >= cx.windows.len() { fail .MissingWindow }
+    cx.windows[id.value].dispatch_ime_event(event, mut cx.app)
+}
+
 pub fn TestAppContext.invalidate_window(mut cx: TestAppContext, id: WindowId) -> () fails { WindowError } {
     if id.value >= cx.windows.len() { fail .MissingWindow }
     cx.windows[id.value].invalidate()
