@@ -8,23 +8,24 @@ const install = `git clone https://github.com/Mail-0/BloodUI
 cd BloodUI/cli
 blood build --release -o ~/.local/bin/blood-ui`;
 const usage = `blood-ui init
-blood-ui add theme`;
-const example = `namespace app.ui
+blood-ui add button card`;
+const example = `namespace app
 
-pub fn card(move title: str, theme: Theme) -> bloodui.Div {
-    bloodui.div()
-        .p(16.0)
-        .bg(theme.card)
-        .text_color(theme.card_foreground)
-        .rounded(theme.radius)
-        .child(bloodui.text(move title))
+pub fn deploy_card(theme: app.ui.Theme) -> bloodui.Div {
+    app.ui.card(theme).w(.Px(360.0))
+        .child(app.ui.card_header()
+            .child(app.ui.card_title("Deployments", theme))
+            .child(app.ui.card_description("Ship the latest build.", theme)))
+        .child(app.ui.card_footer()
+            .child(app.ui.Button.new("Deploy", theme))
+            .child(app.ui.Button.new("Cancel", theme).variant(.Outline)))
 }`;
 ---
-<Base title="BloodUI: components for Blood">
+<Base title="BloodUI: native app UI kit for Blood">
   <section class="hero">
-    <p class="eyebrow">Registry + CLI for <a href="https://blood-lang.org">Blood</a></p>
+    <p class="eyebrow">Native app UI kit for <a href="https://blood-lang.org">Blood</a></p>
     <h1>Copy it.<br /><span class="red">Own it.</span></h1>
-    <p class="lede">BloodUI components are plain <code>.blood</code> files. The <code>blood-ui</code> CLI copies them into your package and renames the namespace, so the code is yours to edit. The registry speaks the shadcn format, so <code>npx shadcn add</code> works too.</p>
+    <p class="lede">BloodUI is a UI kit for native Blood apps, not a web kit. Components are plain <code>.blood</code> files that build BloodUI element trees for native windows and headless tests. This site hosts the docs and registry; the <code>blood-ui</code> CLI copies files into your package and renames the namespace, and <code>npx shadcn add</code> works too.</p>
     <div class="cta">
       <a class="button" href="/docs">Get started</a>
       <a class="ghost" href="/components">Browse the registry</a>
@@ -39,14 +40,14 @@ pub fn card(move title: str, theme: Theme) -> bloodui.Div {
     <div>
       <h3>2. Add components</h3>
       <Code code={usage} lang="sh" theme="github-dark-default" />
-      <p>Files land in <code>ui/</code> as <code>namespace &lt;package&gt;.ui</code>. Dependencies come along automatically.</p>
+      <p>Files land in <code>ui/</code> as <code>namespace &lt;package&gt;.ui</code>. Dependencies like <code>theme</code> come along automatically.</p>
     </div>
   </section>
 
   <h2>Use them like your own code</h2>
   <Code code={example} lang="rust" theme="github-dark-default" />
 
-  <h2>In the registry</h2>
+  <h2>In the registry ({items.length})</h2>
   <table>
     <thead><tr><th>Item</th><th>Description</th><th>Install</th></tr></thead>
     <tbody>
@@ -59,7 +60,6 @@ pub fn card(move title: str, theme: Theme) -> bloodui.Div {
       ))}
     </tbody>
   </table>
-  <p>Phase 1 ships the registry, the CLI and the theme tokens. The shadcn-style component kit (button, badge, card, input, dialog and more) is coming in v2.</p>
 </Base>
 
 <style>

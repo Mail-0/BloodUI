@@ -6,7 +6,7 @@ const items = loadItems();
 ---
 <Base title="Components | BloodUI">
   <h1>Components</h1>
-  <p>Every item is a static JSON file at <code>https://blood-ui.com/r/&lt;name&gt;.json</code> in the shadcn registry format. The full index lives at <a href="/r/registry.json"><code>/r/registry.json</code></a>.</p>
+  <p>Native BloodUI components (<code>.blood</code> files for native Blood apps, not web components). Each item is served as static JSON at <code>https://blood-ui.com/r/&lt;name&gt;.json</code> in the shadcn registry format; the full index lives at <a href="/r/registry.json"><code>/r/registry.json</code></a>. Previews on component pages are static mockups, not live BloodUI renders.</p>
   <ul class="items">
     {items.map((item) => (
       <li>
@@ -18,14 +18,13 @@ const items = loadItems();
       </li>
     ))}
   </ul>
-  <h2>Coming in v2</h2>
-  <p>button, badge, card, input, separator, avatar, progress, tabs, dialog, table. Each one builds on <code>theme</code> and installs the same way.</p>
 </Base>
 
 <style>
-  .items { list-style: none; padding: 0; display: grid; gap: 16px; }
-  .items a { display: grid; gap: 6px; padding: 20px; border: 1px solid var(--rule); background: var(--panel); text-decoration: none; }
+  .items { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
+  .items a { display: grid; gap: 8px; height: 100%; align-content: start; padding: 20px; border: 1px solid var(--rule); background: var(--panel); text-decoration: none; }
   .items a:hover { border-color: var(--red); color: var(--ink); }
   .items strong { font-family: var(--display); font-weight: 400; font-size: 24px; text-transform: uppercase; }
-  .items span { color: var(--ink-2); }
+  .items span { color: var(--ink-2); font-size: 14px; }
+  .items code { justify-self: start; margin-top: auto; }
 </style>
