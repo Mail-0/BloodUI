@@ -1,0 +1,445 @@
+namespace bloodui
+
+priv fn gpui_bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+    Bounds.new(point(px(x), px(y)), size(px(w), px(h)))
+}
+
+priv fn gpui_options(title: str) -> WindowOptions {
+    WindowOptions { bounds: .Windowed { bounds: gpui_bounds(0.0, 0.0, 120.0, 80.0) }, title: title.clone() }
+}
+
+priv fn gpui_has_text(frame: PaintFrame, label: str) -> bool {
+    for command in frame.commands {
+        if command is .Text { content, .. } && content == label { return true }
+    }
+    false
+}
+
+priv fn gpui_hello() -> Div {
+    div().id(ElementId.new("hello")).flex().items_center().justify_center()
+        .size(.Px(100.0), .Px(60.0)).bg(rgb(0x204060)).child(text("Hello, world!"))
+}
+
+test "GPUI conformance: hello world" {
+    let cx = TestAppContext.new()
+    defer cx.close()
+    let id = cx.open_window(gpui_options("Hello World"))?
+    let frame = cx.render_window(id, gpui_hello())?
+    assert frame.window_id == id && frame.viewport == gpui_bounds(0.0, 0.0, 120.0, 80.0)
+    assert frame.hitboxes.len() == 1 && frame.hitboxes[0].bounds == gpui_bounds(0.0, 0.0, 100.0, 60.0)
+    assert gpui_has_text(frame, "Hello, world!")
+    let .Quads(quads) = frame.batches[0] else { assert false; return }
+    assert quads.len() == 1 && quads[0].bounds == frame.hitboxes[0].bounds
+    assert quads[0].background == .Some(rgb(0x204060))
+    let empty = cx.render_window(id, div())?
+    assert empty.commands.is_empty() && empty.batches.is_empty()
+    let missing = { let _ = cx.render_window(WindowId { value: 99 }, gpui_hello())?; false } catch {
+        WindowError.MissingWindow => true
+        _ => ?
+    }
+    assert missing
+}
+
+@derive(Copy)
+priv struct GpuiCount { value: u64 }
+
+@derive(Copy)
+priv struct GpuiCountTarget { entity: Entity<GpuiCount> }
+impl Global for GpuiCountTarget { fn key() -> str { "bloodui.tests.gpui.count" } }
+
+priv fn gpui_increment(mut app: App, _: MouseUpEvent) -> bool {
+    let result = try {
+        let entity = app.get_global<GpuiCountTarget>()?.entity
+        app.update_entity(entity) { count, cx =>
+            count.value += 1
+            cx.notify()?
+        }?
+    }
+    result is .Ok(_)
+}
+
+priv fn gpui_increment_button() -> Div {
+    div().id(ElementId.new("increment")).size(.Px(90.0), .Px(28.0))
+        .on_click(gpui_increment).child(text("Increment"))
+}
+
+impl Render for GpuiCount {
+    fn render(mut count: Self, mut _: Window, mut _: Context<Self>) -> AnyElement {
+        let value = count.value
+        div().flex().flex_col().child(text("Count: $value")).child(gpui_increment_button()).into_element()
+    }
+}
+
+test "GPUI conformance: clicking a counter updates its entity view" {
+    let cx = TestAppContext.new()
+    defer cx.close()
+    let id = cx.open_window(gpui_options("Counter"))?
+    let count = cx.app.new_entity(GpuiCount { value: 0 })?
+    cx.app.set_global(GpuiCountTarget { entity: count })?
+    let initial = cx.render_window_with_app(id, div().child(count))?
+    assert gpui_has_text(initial, "Count: 0") && gpui_has_text(initial, "Increment")
+    assert initial.hitboxes.len() == 1 && initial.hitboxes[0].element_id == .Some(ElementId.new("increment"))
+    let origin = initial.hitboxes[0].bounds.origin()
+    let (_, missed) = cx.simulate_click(id, point(px(115.0), px(75.0)))?
+    assert !missed.handled
+    assert cx.app.read(count) { state => state.value }? == 0
+    let (_, click) = cx.simulate_click(id, point(px(origin.x.value + 1.0), px(origin.y.value + 1.0)))?
+    assert click.handled && click.element == .Some(ElementId.new("increment"))
+    let updated = cx.render_window_with_app(id, div().child(count))?
+    assert gpui_has_text(updated, "Count: 1") && !gpui_has_text(updated, "Count: 0")
+    assert cx.app.read(count) { state => state.value }? == 1
+    cx.app.release(count)?
+    let missing = { let _ = cx.render_window_with_app(id, div().child(count))?; false } catch {
+        AppError.MissingEntity => true
+        _ => ?
+    }
+    assert missing
+}
+
+test "GPUI conformance: decoded image and rasterized SVG paint fitted sprites" {
+    let cx = TestAppContext.new()
+    defer cx.close()
+    let id = cx.open_window(gpui_options("Images"))?
+    let bytes = std.bytes.of_str("P3\n2 1\n255\n255 0 0  0 128 255\n")
+    let image = decode_image_bytes(bytes.view_of())?
+    let svg = rasterize_svg_bytes("<svg xmlns='http://www.w3.org/2000/svg' width='2' height='1'><rect width='1' height='1' fill='#00ff00'/></svg>", 2, 1)?
+    assert image.pixels == [255u8, 0, 0, 255, 0, 128, 255, 255]
+    assert svg.pixels == [0u8, 255, 0, 255, 0, 0, 0, 0]
+    assert (try decode_image_bytes([])) is .Err(.InvalidImage)
+    assert (try rasterize_svg_bytes("<html/>", 2, 1)) is .Err(.InvalidSvg)
+    let image_tile = AtlasTileId { texture_id: 11, tile_id: 2 }
+    let svg_tile = AtlasTileId { texture_id: 12, tile_id: 3 }
+    cx.update_window(id) { window =>
+        window.register_sprite("photo", SpriteAsset { tile: image_tile, intrinsic_size: size(px(image.width.to_f32()), px(image.height.to_f32())) })
+        window.register_sprite("icon", SpriteAsset { tile: svg_tile, intrinsic_size: size(px(svg.width.to_f32()), px(svg.height.to_f32())) })
+    }?
+    let extent = size(px(20.0), px(20.0))
+    let tint = rgb(0x00FF00)
+    let frame = cx.render_window(id, div().flex().items_start()
+        .child(Img.new("photo", extent).object_fit(.Contain))
+        .child(Svg.new("icon", extent).object_fit(.Cover).tint(tint))
+        .child(Img.new("missing", extent)))?
+    assert frame.batches.len() == 2
+    let .PolychromeSprites { sprites: photos, .. } = frame.batches[0] else { assert false; return }
+    let .MonochromeSprites { sprites: icons, .. } = frame.batches[1] else { assert false; return }
+    assert photos.len() == 1 && photos[0].tile == image_tile && photos[0].bounds == gpui_bounds(0.0, 5.0, 20.0, 10.0)
+    assert icons.len() == 1 && icons[0].tile == svg_tile && icons[0].color == tint
+    assert icons[0].bounds == gpui_bounds(10.0, 0.0, 40.0, 20.0)
+    assert icons[0].content_mask == .Some(ContentMask { bounds: gpui_bounds(20.0, 0.0, 20.0, 20.0) })
+}
+
+priv fn gpui_row(index: u64) -> AnyElement {
+    div().id(ElementId.new("row $index")).w_full().h_full().bg(rgb(0x112233)).into_element()
+}
+
+priv fn gpui_row_at(frame: PaintFrame, slot: u64, row: u64, y: f32, height: f32) -> bool {
+    let .Some(hitbox) = frame.hitboxes.get_view(slot) else { return false }
+    hitbox.element_id == .Some(ElementId.new("row $row")) && hitbox.bounds == gpui_bounds(0.0, y, 40.0, height)
+}
+
+priv fn gpui_painted_rows(frame: PaintFrame, count: u64) -> bool {
+    frame.batches.len() == 1 && frame.batches[0] is .Quads(rows) && rows.len() == count
+}
+
+test "GPUI conformance: scrolling virtualizes variable and uniform rows" {
+    let cx = TestAppContext.new()
+    defer cx.close()
+    let id = cx.open_window(gpui_options("List"))?
+    let handle = ScrollHandle.new(gpui_bounds(0.0, 0.0, 40.0, 25.0), size(px(40.0), px(0.0)))
+    let heights: Vec<Pixels> = [px(10.0), px(20.0), px(15.0), px(30.0)]
+    let before = ListState.new(heights, handle)
+    let after = ListState.new(heights, handle)
+    assert before.visible_range() == VisibleRange { start: 0, end: 2 }
+    let frame = cx.render_window(id, list(move before, gpui_row))?
+    assert gpui_painted_rows(frame, 2)
+    assert frame.hitboxes.len() == 2 && gpui_row_at(frame, 0, 0, 0.0, 10.0) && gpui_row_at(frame, 1, 1, 10.0, 15.0)
+    assert !after.scroll_to_item(4)
+    assert after.scroll_by(px(0.0), px(17.0)) && after.visible_range() == VisibleRange { start: 1, end: 3 }
+    let frame = cx.render_window(id, list(move after, gpui_row))?
+    assert gpui_painted_rows(frame, 2)
+    assert frame.hitboxes.len() == 2 && gpui_row_at(frame, 0, 1, 0.0, 13.0) && gpui_row_at(frame, 1, 2, 13.0, 12.0)
+    let uniform = UniformList.new(100, px(10.0), handle, gpui_row)
+    assert uniform.visible_range() == VisibleRange { start: 0, end: 3 }
+    let frame = cx.render_window(id, uniform)?
+    assert gpui_painted_rows(frame, 3)
+    assert frame.hitboxes.len() == 3 && gpui_row_at(frame, 0, 0, 0.0, 10.0) && gpui_row_at(frame, 2, 2, 20.0, 5.0)
+    assert uniform.scroll_by(px(0.0), px(17.0)) && uniform.visible_range() == VisibleRange { start: 1, end: 5 }
+    let frame = cx.render_window(id, uniform)?
+    assert gpui_painted_rows(frame, 4)
+    assert frame.hitboxes.len() == 4 && gpui_row_at(frame, 0, 1, 0.0, 3.0) && gpui_row_at(frame, 3, 4, 23.0, 2.0)
+    assert cx.render_window(id, list(ListState.new([], handle), gpui_row))?.batches.is_empty()
+    assert cx.render_window(id, UniformList.new(0, px(10.0), handle, gpui_row))?.batches.is_empty()
+}
+
+priv struct GpuiEditor { state: ImeState }
+impl Global for GpuiEditor { fn key() -> str { "bloodui.tests.gpui.editor" } }
+
+priv fn gpui_ime(mut app: App, event: ImeEvent, focus: Option<FocusId>) -> bool {
+    if focus.is_none() { return false }
+    app.update_global<GpuiEditor, bool> { input, _ =>
+        (try input.state.apply_event(event)) is .Ok(_)
+    } ?? false
+}
+
+priv fn gpui_edit_key(mut app: App, event: KeyDownEvent, focus: Option<FocusId>) -> bool {
+    if focus.is_none() { return false }
+    app.update_global<GpuiEditor, bool> { input, _ =>
+        match event.keystroke.key {
+            "left" => { input.state.move_left(event.keystroke.modifiers.shift); true }
+            "right" => { input.state.move_right(event.keystroke.modifiers.shift); true }
+            "backspace" => { input.state.delete_backward(); true }
+            _ => false
+        }
+    } ?? false
+}
+
+priv fn gpui_editor_frame(mut cx: TestAppContext, id: WindowId) -> PaintFrame fails { AppError, WindowError, LayoutError, ElementError } {
+    let value = cx.app.get_global<GpuiEditor>()?.state.text().to_owned()
+    cx.render_window(id, div().child(text(move value)))?
+}
+
+test "GPUI conformance: text input edits graphemes and commits or cancels preedit" {
+    let cx = TestAppContext.new()
+    defer cx.close()
+    let id = cx.open_window(gpui_options("Input"))?
+    cx.app.set_global(GpuiEditor { state: ImeState.new("AéB") })?
+    cx.update_window(id) { window =>
+        window.set_ime_handler(.Some(gpui_ime))
+        window.set_key_down_handler(.Some(gpui_edit_key))
+    }?
+    assert !cx.simulate_ime_event(id, .Commit("ignored"))?
+    cx.update_window(id) { window =>
+        let focus = window.add_focus(.None)?
+        assert window.focus(focus)
+    }?
+    assert cx.simulate_keystroke(id, "left")? is .Consumed
+    assert cx.app.get_global<GpuiEditor>()?.state.cursor() == 4
+    assert cx.simulate_keystroke(id, "left")? is .Consumed
+    assert cx.app.get_global<GpuiEditor>()?.state.cursor() == 1
+    assert cx.simulate_keystroke(id, "right")? is .Consumed
+    assert cx.app.get_global<GpuiEditor>()?.state.cursor() == 4
+    assert cx.simulate_keystroke(id, "backspace")? is .Consumed
+    assert gpui_has_text(gpui_editor_frame(mut cx, id)?, "AB")
+    assert cx.simulate_keystroke(id, "shift-left")? is .Consumed
+    assert cx.app.get_global<GpuiEditor>()?.state.cursor() == 0
+    assert !cx.simulate_ime_event(id, .Preedit { text: "仮", cursor: TextRange { start: 1, end: 1 } })?
+    assert cx.simulate_ime_event(id, .Preedit { text: "仮", cursor: TextRange { start: 3, end: 3 } })?
+    assert cx.app.get_global<GpuiEditor>()?.state.marked_text() == .Some("仮")
+    assert gpui_has_text(gpui_editor_frame(mut cx, id)?, "仮B")
+    assert cx.simulate_ime_event(id, .Cancel)?
+    assert gpui_has_text(gpui_editor_frame(mut cx, id)?, "AB")
+    let state = cx.app.get_global<GpuiEditor>()?
+    assert state.state.marked_range().is_none() && state.state.selection() == TextRange { start: 0, end: 1 }
+    assert state.state.cursor() == 0
+    assert cx.simulate_ime_event(id, .Preedit { text: "か", cursor: TextRange { start: 3, end: 3 } })?
+    assert cx.simulate_ime_event(id, .Preedit { text: "仮名", cursor: TextRange { start: 6, end: 6 } })?
+    assert gpui_has_text(gpui_editor_frame(mut cx, id)?, "仮名B")
+    assert cx.simulate_ime_event(id, .Commit("字"))?
+    assert gpui_has_text(gpui_editor_frame(mut cx, id)?, "字B")
+    assert cx.app.get_global<GpuiEditor>()?.state.marked_range().is_none()
+    assert cx.simulate_ime_event(id, .Cancel)?
+    assert gpui_has_text(gpui_editor_frame(mut cx, id)?, "字B")
+}
+
+test "GPUI conformance: internal and external drops deliver to the rendered target" {
+    let cx = TestAppContext.new()
+    defer cx.close()
+    let id = cx.open_window(gpui_options("Drag and Drop"))?
+    let source = ElementId.new("drag-source")
+    let target = ElementId.new("drop-target")
+    let from = point(px(5.0), px(5.0))
+    let at = point(px(30.0), px(5.0))
+    let outside = point(px(90.0), px(5.0))
+    let frame = cx.render_window(id, div().flex().items_start()
+        .child(div().id(source.clone()).size(.Px(20.0), .Px(20.0)))
+        .child(div().id(target.clone()).size(.Px(20.0), .Px(20.0))))?
+    assert frame.hitboxes.len() == 2 && frame.hitboxes[0].element_id == .Some(source)
+    let .Some(window) = cx.window(id) else { assert false; return }
+    let drag = DragDropState.new()
+    assert drag.complete().is_none()
+    drag.start("card", from)
+    window.update_drag(mut drag, at)
+    let .Some(card) = drag.complete() else { assert false; return }
+    assert card.payload_key == "card" && card.target.element_id == .Some(target.clone()) && card.position == at
+    assert card.external_paths.is_empty() && !drag.is_dragging()
+    drag.start("miss", from)
+    window.update_drag(mut drag, outside)
+    assert drag.complete().is_none() && !drag.is_dragging()
+    assert window.dispatch_external_drop(mut drag, .Enter { paths: ["/tmp/image.png"], position: from }).is_none()
+    assert window.dispatch_external_drop(mut drag, .Move { position: at }).is_none()
+    let .Some(file) = window.dispatch_external_drop(mut drag, .Drop { paths: [], position: at }) else { assert false; return }
+    assert file.target.element_id == .Some(target) && file.external_paths == ["/tmp/image.png"]
+    assert !drag.is_dragging()
+    assert window.dispatch_external_drop(mut drag, .Drop { paths: ["/tmp/image.png"], position: outside }).is_none()
+}
+
+@derive(Copy)
+priv struct GpuiWorker { input: u64 }
+impl BackgroundJob<u64> for GpuiWorker {
+    fn run(move worker: Self) -> u64 { worker.input * 2 }
+}
+
+@derive(Copy)
+priv struct GpuiApplyResult { entity: Entity<GpuiCount>, value: u64 }
+impl ForegroundJobState for GpuiApplyResult {
+    fn run(move result: Self, mut app: App) {
+        let _ = app.update_entity(result.entity) { count, cx =>
+            count.value = result.value
+            cx.notify()?
+        } ?? ()
+    }
+}
+
+priv fn gpui_timer_invalidate(mut cx: TestAppContext, id: WindowId, task: Task<()>) -> bool fails { WindowError } {
+    if !task.is_ready() { return false }
+    cx.invalidate_window(id)?
+    true
+}
+
+test "GPUI conformance: background work updates a view and timer readiness drives redraw" {
+    provide { std.sys.Threads.Live, ExecutorWindowWake } {
+        let cx = TestAppContext.new()
+        defer cx.close()
+        let wakeup = WakeupHandle.headless()
+        defer wakeup.close()
+        cx.app.set_wakeup_handle(wakeup)
+        let id = cx.open_window(gpui_options("Async"))?
+        let entity = cx.app.new_entity(GpuiCount { value: 0 })?
+        assert gpui_has_text(cx.render_window_with_app(id, div().child(entity))?, "Count: 0")
+        assert !cx.refresh_window(id)? && !wakeup.take_woken()
+        let worker = cx.background_spawn<u64, GpuiWorker>(GpuiWorker { input: 21 })
+        let .Some(value) = worker.join() else { assert false; return }
+        assert value == 42 && wakeup.wait_timeout(1_000_000_000) && wakeup.take_woken()
+        let apply = cx.spawn_with(GpuiApplyResult { entity, value })
+        defer apply.detach()
+        assert wakeup.take_woken()
+        assert cx.run_until_parked() == 1 && apply.is_ready()
+        assert cx.app.read(entity) { count => count.value }? == 42
+        let redraw = cx.timer(timer(20))
+        defer redraw.detach()
+        assert wakeup.take_woken()
+        assert cx.advance_clock(19) == 0
+        assert !gpui_timer_invalidate(mut cx, id, redraw)? && !cx.refresh_window(id)?
+        let .Some(window) = cx.window(id) else { assert false; return }
+        let frame_count = window.frame_count()
+        assert cx.advance_clock(1) == 1
+        assert gpui_timer_invalidate(mut cx, id, redraw)?
+        let .Some(window) = cx.window(id) else { assert false; return }
+        assert window.is_dirty()
+        let frame = cx.render_window_with_app(id, div().child(entity))?
+        assert frame.window_id == id && gpui_has_text(frame, "Count: 42")
+        let .Some(window) = cx.window(id) else { assert false; return }
+        assert window.frame_count() == frame_count + 1
+        assert !cx.refresh_window(id)?
+    }
+}
+
+@derive(Copy)
+priv struct GpuiWindowInput { keys: u64 = 0, first: u64 = 0, second: u64 = 0 }
+impl Global for GpuiWindowInput { fn key() -> str { "bloodui.tests.gpui.windows" } }
+
+priv fn gpui_window_key(mut app: App, key: KeyDownEvent, focus: Option<FocusId>) -> bool {
+    if focus.is_none() || key.keystroke.key != "a" { return false }
+    (try app.update_global<GpuiWindowInput, ()> { log, _ => log.keys += 1 }) is .Ok(_)
+}
+
+priv fn gpui_first_click(mut app: App, _: MouseUpEvent) -> bool {
+    (try app.update_global<GpuiWindowInput, ()> { log, _ => log.first += 1 }) is .Ok(_)
+}
+
+priv fn gpui_second_click(mut app: App, _: MouseUpEvent) -> bool {
+    (try app.update_global<GpuiWindowInput, ()> { log, _ => log.second += 1 }) is .Ok(_)
+}
+
+priv fn gpui_window_content(mut window: Window, click: fn(mut App, MouseUpEvent) -> bool) -> FocusHandle
+fails { FocusError, LayoutError, ElementError } {
+    let focus = window.add_focus(.None)?
+    window.set_key_down_handler(.Some(gpui_window_key))
+    let _ = window.render(div().size(.Px(40.0), .Px(30.0)).track_focus(focus).on_click(click))?
+    focus
+}
+
+priv fn gpui_focused_event(mut manager: WindowManager, move event: NativeEvent, mut app: App) -> WindowEventDispatch fails { WindowError } {
+    let .Some(id) = manager.focused_window() else { return .Handled(false) }
+    manager.dispatch_event(id, move event, mut app)?
+}
+
+test "GPUI conformance: focused window receives keyboard and pointer input" {
+    let manager = WindowManager.new()
+    let app = App.new()
+    defer app.close()
+    app.set_global(GpuiWindowInput {})?
+    let first = manager.open_window(gpui_options("First"))?
+    let second = manager.open_window(gpui_options("Second"))?
+    let first_focus = manager.update_window(first, |mut window| gpui_window_content(mut window, gpui_first_click)?)?
+    let second_focus = manager.update_window(second, |mut window| gpui_window_content(mut window, gpui_second_click)?)?
+    let key = KeyDownEvent { keystroke: Keystroke.parse("a")? }
+    let at = point(px(5.0), px(5.0))
+    assert gpui_focused_event(mut manager, .KeyDown(key.clone()), mut app)? is .Handled(false)
+    assert manager.dispatch_event(first, .Focus(true), mut app)? is .Handled(true)
+    assert manager.focused_window() == .Some(first)
+    assert gpui_focused_event(mut manager, .Mouse(.Down(MouseDownEvent { position: at, button: .Left })), mut app)? is .Mouse(_)
+    assert gpui_focused_event(mut manager, .Mouse(.Up(MouseUpEvent { position: at, button: .Left })), mut app)? is .Mouse(click) && click.handled
+    assert gpui_focused_event(mut manager, .KeyDown(key.clone()), mut app)? is .Key(.Consumed)
+    let .Some(window) = manager.window(first) else { assert false; return }
+    assert window.focused() == .Some(first_focus.id)
+    assert manager.dispatch_event(second, .Focus(true), mut app)? is .Handled(true)
+    assert manager.focused_window() == .Some(second)
+    let .Some(window) = manager.window(first) else { assert false; return }
+    assert window.focused().is_none()
+    assert gpui_focused_event(mut manager, .KeyDown(key.clone()), mut app)? is .Key(.Unmatched)
+    assert gpui_focused_event(mut manager, .Mouse(.Down(MouseDownEvent { position: at, button: .Left })), mut app)? is .Mouse(_)
+    assert gpui_focused_event(mut manager, .Mouse(.Up(MouseUpEvent { position: at, button: .Left })), mut app)? is .Mouse(click) && click.handled
+    assert gpui_focused_event(mut manager, .KeyDown(key), mut app)? is .Key(.Consumed)
+    let .Some(window) = manager.window(second) else { assert false; return }
+    assert window.focused() == .Some(second_focus.id)
+    let log = app.get_global<GpuiWindowInput>()?
+    assert log.first == 1 && log.second == 1 && log.keys == 2
+    assert manager.dispatch_event(second, .Focus(false), mut app)? is .Handled(true)
+    assert manager.focused_window().is_none()
+    assert manager.dispatch_event(second, .Focus(true), mut app)? is .Handled(true)
+    assert manager.dispatch_event(second, .Close, mut app)? is .Handled(true)
+    assert manager.window(second).is_none() && manager.window(first).is_some() && manager.focused_window().is_none()
+    assert (try manager.dispatch_event(second, .Close, mut app)) is .Err(.MissingWindow)
+}
+
+priv fn gpui_host_event(kind: u32, a: i32, b: i32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind, mods: 0, a, b, t_ns: 0 }
+}
+
+test "GPUI conformance: native frame and event adapters run without a desktop surface" {
+    provide { ui.WindowHost } {
+        let native = NativeApp.new()
+        defer NativeApp.close(move native)
+        let id = WindowId { value: 0 }
+        let options = gpui_options("Native Hello")
+        let window = Window.new(id, options)?
+        window.scene.native_text = true
+        let painted = window.render(gpui_hello())?
+        let commands = compile_frame(painted.batches, 2.0)
+        assert commands.quads.len() == 1 && commands.runs.len() == 1 && commands.images.is_empty()
+        assert std.simd.f32x4.to_array(commands.quads[0].rect) == [0.0f32, 0.0, 50.0, 30.0]
+        assert std.text.from_utf8_lossy(commands.text_bytes.view_of()) == "Hello, world!"
+        assert compile_frame([], 1.0).quads.is_empty()
+        native.windows.push_linear(NativeWindow { handle: 0, wakeup: WakeupHandle.headless(), window: move window, pointer: point(px(0.0), px(0.0)) })
+        native.app.set_global(GpuiWindowInput {})?
+        let focus = native.update_window(id, |mut w| gpui_window_content(mut w.window, gpui_first_click)?)?
+        let .Some(focused) = translate_host_event(gpui_host_event(ui.engine.EV_FOCUS, 0, 0), 2.0) else { assert false; return }
+        assert native.dispatch_event(id, move focused)? is .Handled(true)
+        assert native.focused_window() == .Some(id)
+        let .Some(pressed) = translate_host_event(gpui_host_event(ui.engine.EV_DOWN, 40, 40), 2.0) else { assert false; return }
+        let .Some(released) = translate_host_event(gpui_host_event(ui.engine.EV_UP, 40, 40), 2.0) else { assert false; return }
+        assert native.dispatch_event(id, move pressed)? is .Mouse(_)
+        assert native.dispatch_event(id, move released)? is .Mouse(click) && click.handled
+        let .Some(window) = native.window(id) else { assert false; return }
+        assert window.window.focused() == .Some(focus.id)
+        let .Some(key) = translate_host_event(gpui_host_event(ui.engine.EV_KEY, 65, 0), 2.0) else { assert false; return }
+        assert native.dispatch_event(id, move key)? is .Key(.Consumed)
+        assert native.app.get_global<GpuiWindowInput>()?.keys == 1 && native.app.get_global<GpuiWindowInput>()?.first == 1
+        assert translate_host_event(gpui_host_event(ui.engine.EV_RESIZE, -1, 0), 2.0).is_none()
+        let .Some(closed) = translate_host_event(gpui_host_event(ui.engine.EV_QUIT, 0, 0), 2.0) else { assert false; return }
+        assert native.dispatch_event(id, move closed)? is .Handled(true)
+        assert native.focused_window().is_none() && native.window(id).is_none()
+        assert (try native.dispatch_event(id, .Focus(true))) is .Err(.MissingWindow)
+    }
+}
