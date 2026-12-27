@@ -32,11 +32,19 @@ blood-ui add theme --overwrite
 blood-ui add theme --dry-run`;
 const use = `namespace app
 
-pub fn main() {
-    let app = bloodui.App.new()
-    defer app.close()
-    app.ui.Theme.light().install(mut app) ?? ()
-    let theme = app.ui.Theme.current(app)
+pub fn panel(theme: app.ui.Theme) -> bloodui.Div {
+    bloodui.div().p(16.0).bg(theme.card).text_color(theme.card_foreground).rounded(theme.radius)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let ui = bloodui.App.new()
+        defer ui.close()
+        let installed = try app.ui.Theme.light().install(mut ui)
+        if installed.is_err() { return 1 }
+        let _ = panel(app.ui.Theme.current(ui))
+        0
+    }
 }`;
 const shadcn = `npx shadcn@latest add https://blood-ui.com/r/theme.json`;
 const namespaced = `{

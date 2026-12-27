@@ -3,7 +3,7 @@ namespace bloodui.kit
 @derive(Copy, Eq)
 pub enum ThemeMode { Light, Dark }
 
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct Theme {
     pub mode: ThemeMode
     pub background: bloodui.Rgba
@@ -25,7 +25,7 @@ pub struct Theme {
     pub border: bloodui.Rgba
     pub input: bloodui.Rgba
     pub ring: bloodui.Rgba
-    pub radius: bloodui.Pixels
+    pub radius: f32
 }
 
 impl bloodui.Global for Theme { fn key() -> str { "bloodui.kit.theme" } }
@@ -52,7 +52,7 @@ pub fn Theme.light() -> Theme {
         border: bloodui.rgb(0xE4E4E7)
         input: bloodui.rgb(0xE4E4E7)
         ring: bloodui.rgb(0x18181B)
-        radius: bloodui.px(8.0)
+        radius: 8.0
     }
 }
 
@@ -78,7 +78,7 @@ pub fn Theme.dark() -> Theme {
         border: bloodui.rgb(0x27272A)
         input: bloodui.rgb(0x27272A)
         ring: bloodui.rgb(0xD4D4D8)
-        radius: bloodui.px(8.0)
+        radius: 8.0
     }
 }
 
@@ -90,7 +90,7 @@ pub fn Theme.for_mode(mode: ThemeMode) -> Theme {
 }
 
 pub fn Theme.install(theme: Theme, mut app: bloodui.App) fails { bloodui.AppError } {
-    app.set_global(theme)?
+    app.set_global(theme.clone())?
 }
 
 pub fn Theme.current(app: bloodui.App) -> Theme {
