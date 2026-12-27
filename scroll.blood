@@ -186,12 +186,22 @@ impl Styled for List {
     }
 }
 
+priv fn list_axis_limit(value: Pixels, min: Length, max: Length) -> Pixels {
+    let minimum = if min is .Px(n) { nonnegative_extent(n) } else { 0.0 }
+    let maximum = if max is .Px(n) { nonnegative_extent(n) } else { std.f32.MAX }
+    px(limit(nonnegative_extent(value.value), minimum, maximum))
+}
+
 impl IntoElement for List {
     fn into_element(move item: Self) -> AnyElement {
         let viewport = item.state.scroll_handle.viewport()
         let box_size = item.style.layout.box_size
         let width = if box_size.width is .Px(width) { px(width) } else { viewport.size().width }
         let height = if box_size.height is .Px(height) { px(height) } else { viewport.size().height }
+        if item.style.layout.rare.get_view(0) is .Some(rare) {
+            width = list_axis_limit(width, rare.min_size.width, rare.max_size.width)
+            height = list_axis_limit(height, rare.min_size.height, rare.max_size.height)
+        }
         let content = item.state.scroll_handle.content_size()
         item.state.scroll_handle.set_geometry(Bounds.new(viewport.origin(), size(width, height)), content)
         let visible = item.state.visible_range()
