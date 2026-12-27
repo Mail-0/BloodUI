@@ -1,4 +1,4 @@
-namespace bloodui
+namespace bloodui.c_abi
 
 test "C ABI frames use BloodUI geometry, clipped hitboxes, and scene batches" {
     assert cabi_version() == 2
@@ -62,7 +62,7 @@ test "C ABI queues input without consuming keys on short reads and shapes UTF-8"
     assert cabi_poll_event(engine, window, 0, mut event, mut printable) == 1
     assert printable == [97u8, 195u8, 137u8]
     assert cabi_poll_event(engine, window, 0, mut event, mut key) == 0
-    let released = cabi_native_key(5, 0, Keystroke { key: "a", key_char: .Some("A") })
+    let released = cabi_native_key(5, 0, bloodui.Keystroke { key: "a", key_char: .Some("A") })
     assert released.event.key_len == 1 && released.event.text_len == 0 && released.text.is_empty()
     assert cabi_push_key_event(engine, window, 5, 2, 0, [97], [65])
     assert cabi_poll_event(engine, window, 0, mut event, mut short) == 1

@@ -19,7 +19,7 @@ const counter = `impl Counter {
         cx.notify();
     }
 }`;
-const abi = `blood build . --emit cdylib --emit-header bloodui_compat.h -o libbloodui_compat.so`;
+const abi = `blood build bloodui.c_abi --emit cdylib --emit-header bloodui_compat.h -o libbloodui_compat.so`;
 const bloodView = `impl Render for GpuiCount {
     fn render(mut count: Self, mut _: Window, mut _: Context<Self>) -> AnyElement {
         let value = count.value

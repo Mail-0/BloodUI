@@ -121,6 +121,16 @@ pub fn Window.invalidate(mut window: Window) {
     window.dirty = true
 }
 
+pub fn Window.set_native_text(mut window: Window, enabled: bool) {
+    if window.scene.native_text == enabled { return }
+    window.scene.native_text = enabled
+    window.invalidate()
+}
+
+pub fn Window.swap_layout_tree(mut window: Window, mut tree: LayoutTree) {
+    std.mem.swap(mut tree, mut window.ui.tree)
+}
+
 pub fn Window.set_title(mut window: Window, move title: str) {
     if window.title == title { return }
     window.title = move title

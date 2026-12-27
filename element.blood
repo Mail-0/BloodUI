@@ -18,6 +18,8 @@ pub struct Hitbox {
     priv layout_id: Option<LayoutId> = .None
 }
 
+pub fn Hitbox.layout(hitbox: Hitbox) -> Option<LayoutId> { hitbox.layout_id }
+
 pub enum PaintCommand {
     Quad {
         bounds: Bounds<Pixels>
