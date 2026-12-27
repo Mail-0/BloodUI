@@ -85,6 +85,8 @@ test "registry items and index parse from shadcn json" {
     assert index[0].description == "Tokens"
     let missing = try RegistryItem.parse("{\"name\":\"x\"}", "x.json")
     assert missing.is_err()
+    let contentless = try RegistryItem.parse("{\"name\":\"x\",\"files\":[{\"path\":\"x.blood\",\"target\":\"ui/x.blood\"}]}", "x.json")
+    assert contentless.is_err()
     let broken = try RegistryItem.parse("{", "x.json")
     assert broken.is_err()
 }

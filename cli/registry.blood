@@ -113,6 +113,11 @@ priv fn decode_json(text: str, what: str) -> std.json.Value fails { CliError } {
     value
 }
 
+priv fn opt_str_at(v: std.json.Value, key: str) -> Option<str> {
+    let .Some(field) = v.get_view(key) else { return .None }
+    field.as_str()
+}
+
 priv fn str_at(v: std.json.Value, key: str) -> str {
     let .Some(field) = v.get_view(key) else { return "" }
     field.as_str() ?? ""
@@ -140,7 +145,8 @@ pub fn RegistryItem.parse(text: str, address: str) -> RegistryItem fails { CliEr
                 let target = str_at(file, "target")
                 let resolved = if target.is_empty() { "ui/${base_name(path)}" } else { target }
                 if !is_contained(resolved) { fail CliError { message: "${address} wants to write outside the project: ${resolved}" } }
-                item.files.push(RegistryFile { path, target: resolved, content: str_at(file, "content") })
+                let .Some(content) = opt_str_at(file, "content") else { fail CliError { message: "${address} has a file without content: ${path}" } }
+                item.files.push(RegistryFile { path, target: resolved, content })
             }
             i += 1
         }
