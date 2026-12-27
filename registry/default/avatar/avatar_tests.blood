@@ -17,4 +17,11 @@ test "avatar renders initials fallback and sized circle" {
 
     let large = window.render(Avatar.new("AT", theme).size(.Lg).id("avatar.lg"))?
     assert large.hitboxes[0].bounds.size() == bloodui.size(bloodui.px(48.0), bloodui.px(48.0))
+
+    let missing = window.render(Avatar.new("ED", theme).image("avatar.unregistered"))?
+    let saw_initials = false
+    for cmd in missing.commands {
+        if cmd is .Text { content, .. } && content == "ED" { saw_initials = true }
+    }
+    assert saw_initials
 }

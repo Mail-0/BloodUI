@@ -42,6 +42,7 @@ pub fn Avatar.id(move avatar: Avatar, move id: str) -> Avatar {
 pub fn Avatar.into_div(move avatar: Avatar) -> bloodui.Div {
     let Avatar { fallback, theme, image_key, diameter, element_id } = move avatar
     let root = bloodui.div()
+        .relative()
         .flex()
         .items_center()
         .justify_center()
@@ -57,13 +58,21 @@ pub fn Avatar.into_div(move avatar: Avatar) -> bloodui.Div {
         root = root.id(bloodui.ElementId.new(move id))
     }
 
+    let font_px = std.num.max(diameter * 0.35, 10.0)
+    root = root.child(bloodui.text(move fallback).font_size(bloodui.px(font_px)).text_color(theme.muted_foreground))
+
     if image_key is .Some(key) {
         let extent = bloodui.size(bloodui.px(diameter), bloodui.px(diameter))
-        return root.child(bloodui.Img.new(move key, extent).object_fit(.Cover))
+        let overlay = bloodui.div()
+            .absolute()
+            .top(.Px(0.0))
+            .left(.Px(0.0))
+            .size_full()
+            .child(bloodui.Img.new(move key, extent).object_fit(.Cover))
+        root = root.child(move overlay)
     }
 
-    let font_px = std.num.max(diameter * 0.35, 10.0)
-    root.child(bloodui.text(move fallback).font_size(bloodui.px(font_px)).text_color(theme.muted_foreground))
+    root
 }
 
 impl bloodui.IntoElement for Avatar {
