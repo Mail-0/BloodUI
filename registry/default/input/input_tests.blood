@@ -42,3 +42,15 @@ test "input state handles typing, space, and backspace" {
     assert state.value == ""
     assert !state.backspace()
 }
+
+test "input arrows and backspace navigate grapheme clusters" {
+    let state = InputState.new("Aé👍🏽")
+    let left = bloodui.KeyDownEvent { keystroke: bloodui.Keystroke.parse("left")? }
+    let right = bloodui.KeyDownEvent { keystroke: bloodui.Keystroke.parse("right")? }
+    assert state.handle_key(left) && state.cursor() == 4
+    assert state.backspace() && state.value == "A👍🏽" && state.cursor() == 1
+    state.insert("é")
+    assert state.value == "Aé👍🏽" && state.cursor() == 3
+    assert state.handle_key(right) && state.cursor() == 11
+    assert state.backspace() && state.value == "Aé"
+}

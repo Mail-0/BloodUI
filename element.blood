@@ -563,18 +563,9 @@ pub fn ElementLayout.prepaint(move element: ElementLayout, tree: LayoutTree, win
 priv fn paint_shaped_line(line: ShapedLine, origin: Point<Pixels>, y: f32, color: Rgba, opacity: f32, mut scene: Scene) -> f32 {
     let height = line.ascent.value + line.descent.value
     for run in line.runs {
-        if scene.native_text && !run.glyphs.is_empty() {
-            let first = run.glyphs[0]
-            let last = run.glyphs[run.glyphs.len() - 1]
-            if first.index <= last.index && last.index < line.text.len() && line.text.is_char_boundary(first.index) && line.text.is_char_boundary(last.index) {
-                let end = last.index + std.text.decode_char(line.text, last.index).len
-                let order = scene.next_draw_order()
-                scene.insert_text_run(TextRun {
-                    order,
-                    bounds: Bounds.new(point(px(origin.x.value + first.position.x.value), px(y)), size(px(last.position.x.value + last.advance.value - first.position.x.value), px(height))),
-                    text: line.text[first.index..end].clone(), font: run.font.clone(), font_size: line.font_size, color, opacity
-                })
-            }
+        if scene.native_text {
+            emit_native_highlight_span(line, run, 0, line.text.len(), origin, y, height, color, run.underline, opacity, mut scene)
+            continue
         }
         let start: Option<f32> = .None
         let end: f32 = 0.0
@@ -582,10 +573,10 @@ priv fn paint_shaped_line(line: ShapedLine, origin: Point<Pixels>, y: f32, color
             let x = origin.x.value + glyph.position.x.value
             if start.is_none() { start = .Some(x) }
             end = x + glyph.advance.value
-            if scene.native_text || (glyph.index < line.text.len() && text_break(line.text.byte(glyph.index))) { continue }
+            if glyph.index < line.text.len() && text_break(line.text.byte(glyph.index)) { continue }
             let sprite_bounds = if glyph.bitmap_size.width.value > 0.0 && glyph.bitmap_size.height.value > 0.0 {
                 Bounds.new(
-                    point(px(x + glyph.bitmap_offset.x.value), px(y + line.ascent.value + glyph.bitmap_offset.y.value)),
+                    point(px(x + glyph.bitmap_offset.x.value), px(y + line.ascent.value + glyph.position.y.value + glyph.bitmap_offset.y.value)),
                     glyph.bitmap_size
                 )
             } else if glyph.tile.tile_id == 0 {
@@ -594,10 +585,14 @@ priv fn paint_shaped_line(line: ShapedLine, origin: Point<Pixels>, y: f32, color
                 Bounds.new(point(px(x), px(y + glyph.position.y.value)), size(glyph.advance, px(height)))
             }
             let order = scene.next_draw_order()
-            scene.insert_monochrome_sprite(MonochromeSprite {
-                order, bounds: sprite_bounds,
-                tile: glyph.tile, color, opacity
-            })
+            if glyph.is_color {
+                scene.insert_polychrome_sprite(PolychromeSprite { order, bounds: sprite_bounds, tile: glyph.tile, opacity })
+            } else {
+                scene.insert_monochrome_sprite(MonochromeSprite {
+                    order, bounds: sprite_bounds,
+                    tile: glyph.tile, color, opacity
+                })
+            }
         }
         if run.underline && start is .Some(x) {
             let thickness = px(std.num.max(1.0, line.font_size.value / 16.0))
@@ -622,42 +617,50 @@ priv fn span_has_visible_bytes(text: str, start: u64, end: u64) -> bool {
 }
 
 priv fn emit_native_highlight_span(
-    line: ShapedLine, run: ShapedRun, mut glyph_i: u64, seg_start: u64, seg_end: u64,
+    line: ShapedLine, run: ShapedRun, seg_start: u64, seg_end: u64,
     origin: Point<Pixels>, y: f32, height: f32, color: Rgba, do_underline: bool, opacity: f32, mut scene: Scene
 ) {
-    let text_len = line.text.len()
-    let s = std.num.min(seg_start, text_len)
-    let e = std.num.min(seg_end, text_len)
-    if s >= e { return }
-    if !do_underline && !span_has_visible_bytes(line.text, s, e) { return }
-    let glyphs = run.glyphs
-    while glyph_i < glyphs.len() && glyphs[glyph_i].index < s { glyph_i += 1 }
-    if glyph_i >= glyphs.len() || glyphs[glyph_i].index >= e { return }
-    let first = glyphs[glyph_i]
-    let last_i = glyph_i
-    while last_i + 1 < glyphs.len() && glyphs[last_i + 1].index < e { last_i += 1 }
-    let last = glyphs[last_i]
-    glyph_i = last_i + 1
-    if first.index <= last.index && last.index < text_len && line.text.is_char_boundary(first.index) && line.text.is_char_boundary(last.index) {
-        let byte_end = std.num.min(e, last.index + std.text.decode_char(line.text, last.index).len)
-        let span_x = origin.x.value + first.position.x.value
-        let span_w = last.position.x.value + last.advance.value - first.position.x.value
+    if seg_start >= seg_end { return }
+    let start = line.text.len()
+    let end: u64 = 0
+    let left = line.width.value
+    let right = 0.0f32
+    for glyph in run.glyphs {
+        if glyph.index < seg_start || glyph.index >= seg_end { continue }
+        start = std.num.min(start, glyph.index)
+        end = std.num.max(end, glyph_end(line, glyph))
+        left = std.num.min(left, glyph.position.x.value)
+        right = std.num.max(right, glyph.position.x.value + glyph.advance.value)
+    }
+    if start >= end || end > line.text.len() || !line.text.is_char_boundary(start) || !line.text.is_char_boundary(end) { return }
+    if do_underline || span_has_visible_bytes(line.text, start, end) {
         let order = scene.next_draw_order()
         scene.insert_text_run(TextRun {
             order,
-            bounds: Bounds.new(point(px(span_x), px(y)), size(px(span_w), px(height))),
-            text: line.text[first.index..byte_end].clone(), font: run.font.clone(), font_size: line.font_size, color, opacity
+            bounds: Bounds.new(point(px(origin.x.value + left), px(y)), size(px(right - left), px(height))),
+            text: native_span_text(line.text, start, end, run.direction), font: run.font.clone(), font_size: line.font_size, color, opacity
         })
-        if do_underline {
-            let thickness = px(std.num.max(1.0, line.font_size.value / 16.0))
-            let ul_order = scene.next_draw_order()
-            scene.insert_underline(Underline {
-                order: ul_order,
-                bounds: Bounds.new(point(px(span_x), px(y + line.ascent.value)), size(px(span_w), thickness)),
-                color, thickness, opacity
-            })
-        }
     }
+    if do_underline {
+        let thickness = px(std.num.max(1.0, line.font_size.value / 16.0))
+        let order = scene.next_draw_order()
+        scene.insert_underline(Underline {
+            order, bounds: Bounds.new(point(px(origin.x.value + left), px(y + line.ascent.value)), size(px(right - left), thickness)),
+            color, thickness, opacity
+        })
+    }
+}
+
+priv fn native_span_text(text: str, start: u64, end: u64, direction: TextDirection) -> str {
+    if direction == .Ltr { return text[start..end].clone() }
+    let out = std.text.Builder.new()
+    let index = start
+    while index < end {
+        let cp = scalar_value(text, index)
+        let _ = out.push_scalar(mirrored_codepoint(cp))
+        index += utf8_length(cp)
+    }
+    out.finish()
 }
 
 priv fn paint_shaped_line_highlighted(
@@ -673,40 +676,39 @@ priv fn paint_shaped_line_highlighted(
         if run.glyphs.is_empty() { continue }
         if scene.native_text {
             let pos: u64 = 0
-            let glyph_i: u64 = 0
             for k in 0..hl_len {
                 let hl = highlights[hl_start + k]
                 let hs = std.num.min(hl.start, text_len)
                 let he = std.num.min(hl.end, text_len)
                 if he <= hs || he <= pos { continue }
                 if hs > pos {
-                    emit_native_highlight_span(line, run, mut glyph_i, pos, hs, origin, y, height, default_color, run.underline, opacity, mut scene)
+                    emit_native_highlight_span(line, run, pos, hs, origin, y, height, default_color, run.underline, opacity, mut scene)
                 }
                 let seg_start = std.num.max(hs, pos)
                 let seg_color = hl.color ?? default_color
                 let seg_ul = run.underline || hl.underline
-                emit_native_highlight_span(line, run, mut glyph_i, seg_start, he, origin, y, height, seg_color, seg_ul, opacity, mut scene)
+                emit_native_highlight_span(line, run, seg_start, he, origin, y, height, seg_color, seg_ul, opacity, mut scene)
                 pos = he
             }
             if pos < text_len {
-                emit_native_highlight_span(line, run, mut glyph_i, pos, text_len, origin, y, height, default_color, run.underline, opacity, mut scene)
+                emit_native_highlight_span(line, run, pos, text_len, origin, y, height, default_color, run.underline, opacity, mut scene)
             }
         } else {
-            let hl_i: u64 = 0
             let ul_active = false
             let ul_start: f32 = 0.0
             let ul_end: f32 = 0.0
             let ul_color = default_color
             let thickness = px(std.num.max(1.0, line.font_size.value / 16.0))
             for glyph in run.glyphs {
-                while hl_i < hl_len && highlights[hl_start + hl_i].end <= glyph.index { hl_i += 1 }
                 let g_color = default_color
                 let g_ul = run.underline
-                if hl_i < hl_len {
-                    let hl = highlights[hl_start + hl_i]
-                    if glyph.index >= hl.start && glyph.index < hl.end {
+                for i in 0..hl_len {
+                    let hl = highlights[hl_start + i]
+                    if glyph.index < hl.start { break }
+                    if glyph.index < hl.end {
                         g_color = hl.color ?? default_color
                         g_ul = run.underline || hl.underline
+                        break
                     }
                 }
                 let x = origin.x.value + glyph.position.x.value
@@ -740,7 +742,7 @@ priv fn paint_shaped_line_highlighted(
                 if glyph.index < text_len && text_break(line.text.byte(glyph.index)) { continue }
                 let sprite_bounds = if glyph.bitmap_size.width.value > 0.0 && glyph.bitmap_size.height.value > 0.0 {
                     Bounds.new(
-                        point(px(x + glyph.bitmap_offset.x.value), px(y + line.ascent.value + glyph.bitmap_offset.y.value)),
+                        point(px(x + glyph.bitmap_offset.x.value), px(y + line.ascent.value + glyph.position.y.value + glyph.bitmap_offset.y.value)),
                         glyph.bitmap_size
                     )
                 } else if glyph.tile.tile_id == 0 {
@@ -749,10 +751,14 @@ priv fn paint_shaped_line_highlighted(
                     Bounds.new(point(px(x), px(y + glyph.position.y.value)), size(glyph.advance, px(height)))
                 }
                 let order = scene.next_draw_order()
-                scene.insert_monochrome_sprite(MonochromeSprite {
-                    order, bounds: sprite_bounds,
-                    tile: glyph.tile, color: g_color, opacity
-                })
+                if glyph.is_color {
+                    scene.insert_polychrome_sprite(PolychromeSprite { order, bounds: sprite_bounds, tile: glyph.tile, opacity })
+                } else {
+                    scene.insert_monochrome_sprite(MonochromeSprite {
+                        order, bounds: sprite_bounds,
+                        tile: glyph.tile, color: g_color, opacity
+                    })
+                }
             }
             if ul_active {
                 let ul_order = scene.next_draw_order()

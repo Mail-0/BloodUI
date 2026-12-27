@@ -98,6 +98,23 @@ test "fluent grid sizes descendants using grow and per-side refinements" {
     assert right == element_rect(82.0, 0.0, 38.0, 80.0)
 }
 
+test "native RTL spans mirror the parentheses around Hebrew text's numbers" {
+    let system = TextSystem.new()
+    let line = system.shape_line("אב (123)", px(20.0), [])
+    let scene = Scene.new()
+    for run in line.runs {
+        emit_native_highlight_span(line, run, 0, line.text.len(), point(px(0.0), px(0.0)),
+            0.0, 24.0, rgb(0), false, 1.0, mut scene)
+    }
+    let emitted = std.text.Builder.new()
+    for batch in scene.finish() {
+        if batch is .TextRuns(runs) {
+            for run in runs { emitted.push_str(run.text) }
+        }
+    }
+    assert emitted.finish() == "(123אב )"
+}
+
 test "styled text splits native text runs and monochrome sprites by highlight ranges" {
     let native_win = element_window()?
     native_win.scene.native_text = true

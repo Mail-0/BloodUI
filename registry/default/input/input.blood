@@ -2,26 +2,44 @@ namespace bloodui.kit
 
 pub struct InputState {
     pub value: str = ""
+    priv caret: Option<u64> = .None
 }
 
 pub fn InputState.new(move value: str) -> InputState { InputState { value } }
 
 pub fn InputState.insert(mut state: InputState, text: str) {
-    state.value.push(text)
+    let at = state.cursor()
+    if at == state.value.len() {
+        state.value.push(text)
+        state.caret = .None
+        return
+    }
+    let value = state.value[0..at].clone()
+    value.push(text)
+    let end = value.len()
+    value.push(state.value[at..state.value.len()])
+    state.value = move value
+    state.caret = .Some(if bloodui.is_grapheme_boundary(state.value, end) { end } else { bloodui.next_grapheme_boundary(state.value, end) })
+}
+
+pub fn InputState.cursor(state: InputState) -> u64 {
+    bloodui.snap_to_grapheme_boundary(state.value, state.caret ?? state.value.len())
 }
 
 pub fn InputState.backspace(mut state: InputState) -> bool {
-    if state.value.is_empty() { return false }
-    let end = state.value.len() - 1
-    while end > 0 && (state.value.byte(end) & 0xC0) == 0x80 {
-        end -= 1
-    }
-    state.value = "${state.value[0..end]}"
+    let end = state.cursor()
+    if end == 0 { return false }
+    let start = bloodui.prev_grapheme_boundary(state.value, end)
+    let value = state.value[0..start].clone()
+    value.push(state.value[end..state.value.len()])
+    state.value = move value
+    state.caret = if start == state.value.len() { .None } else { .Some(start) }
     true
 }
 
 pub fn InputState.clear(mut state: InputState) {
     state.value = ""
+    state.caret = .None
 }
 
 pub fn InputState.handle_key(mut state: InputState, event: bloodui.KeyDownEvent) -> bool {
@@ -29,6 +47,14 @@ pub fn InputState.handle_key(mut state: InputState, event: bloodui.KeyDownEvent)
         return false
     }
     let key = event.keystroke.key
+    if key == "left" {
+        state.caret = .Some(bloodui.prev_grapheme_boundary(state.value, state.cursor()))
+        return true
+    }
+    if key == "right" {
+        state.caret = .Some(bloodui.next_grapheme_boundary(state.value, state.cursor()))
+        return true
+    }
     if key == "backspace" { return state.backspace() }
     if key == "space" { state.insert(" "); return true }
     let text_opt: Option<str> = if event.keystroke.key_char is .Some(ch) && !ch.is_empty() {

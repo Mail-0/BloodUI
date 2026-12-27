@@ -32,6 +32,52 @@ test "headless layer handles window lifecycle without native dependencies" {
     }
 }
 
+priv struct HeadlessIme { state: ImeState }
+impl Global for HeadlessIme { fn key() -> str { "bloodui.tests.headless_ime" } }
+
+priv fn headless_ime_handler(mut app: App, event: ImeEvent, focus: Option<FocusId>) -> bool {
+    if focus.is_none() { return false }
+    app.update_global<HeadlessIme, bool> { input, _ =>
+        let result = try { input.state.apply_event(event)? }
+        result is .Ok(_)
+    } ?? false
+}
+
+test "headless window dispatches IME events to the focused editor and tracks its candidate anchor" {
+    let cx = TestAppContext.new()
+    defer cx.close()
+    let id = cx.open_window(window_options(120.0, 80.0))?
+    cx.app.set_global(HeadlessIme { state: ImeState.new("a") })?
+    assert !cx.simulate_ime_event(id, .Commit("ignored"))?
+    cx.update_window(id) { window =>
+        window.set_ime_handler(.Some(headless_ime_handler))
+        let focus = window.add_focus(.None)?
+        assert window.focus(focus)
+        assert window.ime_anchor_rect().is_none()
+    }?
+    assert cx.refresh_window(id)?
+    assert cx.simulate_ime_event(id, .Preedit { text: "仮", cursor: TextRange { start: 3, end: 3 } })?
+    assert cx.refresh_window(id)?
+    let anchor = cx.app.update_global<HeadlessIme, Bounds<Pixels>> { input, _ =>
+        assert input.state.text() == "a仮" && input.state.marked_text() == .Some("仮")
+        let system = TextSystem.new()
+        let line = system.shape_line("a仮", px(20.0), [])
+        input.state.candidate_anchor_rect(line, point(px(2.0), px(3.0)), px(24.0))
+    }?
+    cx.update_window(id) { window => window.set_ime_anchor_rect(anchor) }?
+    let .Some(window) = cx.window(id) else { assert false; return }
+    assert window.ime_anchor_rect() == .Some(Bounds.new(point(px(12.0), px(3.0)), size(px(1.0), px(24.0))))
+    assert cx.simulate_ime_event(id, .Commit("字"))?
+    cx.app.update_global<HeadlessIme, ()> { input, _ =>
+        assert input.state.text() == "a字" && input.state.marked_range().is_none()
+    }?
+    cx.update_window(id) { window =>
+        window.clear_ime_anchor_rect()
+        assert window.ime_anchor_rect().is_none()
+    }?
+    assert (try { cx.simulate_ime_event(WindowId { value: 99 }, .Cancel)? }) is .Err(.MissingWindow)
+}
+
 test "invalid geometry and missing windows leave the headless harness unchanged" {
     let cx = TestAppContext.new()
     defer cx.close()

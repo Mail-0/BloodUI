@@ -1,0 +1,347 @@
+namespace bloodui
+
+pub fn grapheme_boundaries(text: str) -> Vec<u64> {
+    let boundaries: Vec<u64> = [0]
+    let at: u64 = 0
+    while at < text.len() {
+        at = std.text.next_grapheme(text, at)
+        boundaries.push(at)
+    }
+    boundaries
+}
+
+pub fn snap_to_grapheme_boundary(text: str, index: u64) -> u64 {
+    if index >= text.len() { return text.len() }
+    let at = text.floor_char_boundary(index)
+    if at == 0 { return 0 }
+    let previous = std.text.prev_grapheme(text, at)
+    let end = std.text.next_grapheme(text, previous)
+    if index < end { previous } else { at }
+}
+
+pub fn is_grapheme_boundary(text: str, index: u64) -> bool {
+    index <= text.len() && snap_to_grapheme_boundary(text, index) == index
+}
+
+pub fn next_grapheme_boundary(text: str, index: u64) -> u64 {
+    let at = snap_to_grapheme_boundary(text, index)
+    if at >= text.len() { text.len() } else { std.text.next_grapheme(text, at) }
+}
+
+pub fn prev_grapheme_boundary(text: str, index: u64) -> u64 {
+    if index > text.len() { return text.len() }
+    let at = snap_to_grapheme_boundary(text, index)
+    if at == 0 || at < index { at } else { std.text.prev_grapheme(text, at) }
+}
+
+priv const WB_LETTER: u32 = 1
+priv const WB_FORMAT: u32 = 2
+priv const WB_KATAKANA: u32 = 3
+priv const WB_MID_LETTER: u32 = 4
+priv const WB_MID_NUM: u32 = 5
+priv const WB_NUMBER: u32 = 6
+priv const WB_CONNECTOR: u32 = 7
+priv const WB_CR: u32 = 8
+priv const WB_EXTEND: u32 = 9
+priv const WB_LF: u32 = 10
+priv const WB_MID_BOTH: u32 = 11
+priv const WB_NEWLINE: u32 = 12
+priv const WB_REGIONAL: u32 = 13
+priv const WB_HEBREW: u32 = 14
+priv const WB_APOSTROPHE: u32 = 15
+priv const WB_QUOTE: u32 = 16
+priv const WB_ZWJ: u32 = 21
+priv const WB_SPACE: u32 = 22
+priv const WB_PICTOGRAPHIC: u32 = 32
+
+priv fn word_property(cp: u32) -> u32 {
+    if unicode_interval(WORD_PROPERTIES, 3, cp) is .Some(at) { return WORD_PROPERTIES[at + 2] }
+    0
+}
+
+priv fn word_ignorable(kind: u32) -> bool { kind == WB_EXTEND || kind == WB_FORMAT || kind == WB_ZWJ }
+priv fn word_newline(kind: u32) -> bool { kind == WB_CR || kind == WB_LF || kind == WB_NEWLINE }
+priv fn word_letter(kind: u32) -> bool { kind == WB_LETTER || kind == WB_HEBREW }
+priv fn word_letter_mid(kind: u32) -> bool { kind == WB_MID_LETTER || kind == WB_MID_BOTH || kind == WB_APOSTROPHE }
+priv fn word_number_mid(kind: u32) -> bool { kind == WB_MID_NUM || kind == WB_MID_BOTH || kind == WB_APOSTROPHE }
+priv fn word_connector_neighbor(kind: u32) -> bool { word_letter(kind) || kind == WB_KATAKANA || kind == WB_NUMBER }
+
+priv fn breaks_word(raw_left: u32, raw_right: u32, before: u32, left: u32, after: u32, regional_count: u64) -> bool {
+    let right = raw_right & 31
+    if raw_left == WB_CR && right == WB_LF { return false }
+    if word_newline(raw_left) || word_newline(right) { return true }
+    if raw_left == WB_ZWJ && (raw_right & WB_PICTOGRAPHIC) != 0 { return false }
+    if raw_left == WB_SPACE && right == WB_SPACE { return false }
+    if word_ignorable(right) { return false }
+    if word_letter(left) && word_letter(right) { return false }
+    if word_letter(left) && word_letter_mid(right) && word_letter(after) { return false }
+    if word_letter(before) && word_letter_mid(left) && word_letter(right) { return false }
+    if left == WB_HEBREW && right == WB_APOSTROPHE { return false }
+    if left == WB_HEBREW && right == WB_QUOTE && after == WB_HEBREW { return false }
+    if before == WB_HEBREW && left == WB_QUOTE && right == WB_HEBREW { return false }
+    if left == WB_NUMBER && (right == WB_NUMBER || word_letter(right)) { return false }
+    if word_letter(left) && right == WB_NUMBER { return false }
+    if left == WB_NUMBER && word_number_mid(right) && after == WB_NUMBER { return false }
+    if before == WB_NUMBER && word_number_mid(left) && right == WB_NUMBER { return false }
+    if left == WB_KATAKANA && right == WB_KATAKANA { return false }
+    if (word_connector_neighbor(left) || left == WB_CONNECTOR) && right == WB_CONNECTOR { return false }
+    if left == WB_CONNECTOR && word_connector_neighbor(right) { return false }
+    if left == WB_REGIONAL && right == WB_REGIONAL && regional_count % 2 == 1 { return false }
+    true
+}
+
+priv fn word_boundaries(text: str) -> Vec<u64> {
+    let bounds: Vec<u64> = [0]
+    let before: u32 = 0
+    let left: u32 = 0
+    let raw_left: u32 = 0
+    let regional_count: u64 = 0
+    let index: u64 = 0
+    let boundary: u64 = 0
+    let lookahead: u64 = 0
+    let after: u32 = 0
+    while index < text.len() {
+        let cp = scalar_value(text, index)
+        let next = index + utf8_length(cp)
+        let raw = word_property(cp)
+        let right = raw & 31
+        if index == boundary {
+            boundary = std.text.next_grapheme(text, index)
+            if lookahead < next {
+                lookahead = next
+                after = 0
+                while lookahead < text.len() {
+                    let cp_ahead = scalar_value(text, lookahead)
+                    after = word_property(cp_ahead) & 31
+                    if !word_ignorable(after) { break }
+                    lookahead += utf8_length(cp_ahead)
+                }
+                if lookahead == text.len() { after = 0 }
+            }
+            if index > 0 && breaks_word(raw_left, raw, before, left, after, regional_count) { bounds.push(index) }
+        }
+        if !word_ignorable(right) {
+            before = left
+            left = right
+            regional_count = if right == WB_REGIONAL { regional_count + 1 } else { 0 }
+        }
+        raw_left = right
+        index = next
+    }
+    if !text.is_empty() { bounds.push(text.len()) }
+    bounds
+}
+
+pub fn next_word_boundary(text: str, index: u64) -> u64 {
+    for at in word_boundaries(text) {
+        if at > index { return at }
+    }
+    text.len()
+}
+
+pub fn prev_word_boundary(text: str, index: u64) -> u64 {
+    let previous: u64 = 0
+    for at in word_boundaries(text) {
+        if at >= index { break }
+        previous = at
+    }
+    previous
+}
+
+pub fn word_range_at(text: str, index: u64) -> TextRange {
+    let start: u64 = 0
+    for end in word_boundaries(text) {
+        if end > index { return TextRange { start, end } }
+        start = end
+    }
+    TextRange { start, end: start }
+}
+
+@derive(Copy)
+priv struct CaretCell {
+    start: u64
+    end: u64
+    left: f32
+    right: f32
+    direction: TextDirection
+}
+
+priv fn selection_range(text: str, range: TextRange) -> TextRange {
+    let start = snap_to_grapheme_boundary(text, range.start)
+    if range.start >= range.end || range.start >= text.len() { return TextRange { start, end: start } }
+    let end = snap_to_grapheme_boundary(text, range.end)
+    TextRange { start, end: if end < range.end && end < text.len() { std.text.next_grapheme(text, end) } else { end } }
+}
+
+priv fn lower_boundary(boundaries: Vec<u64>, index: u64) -> u64 {
+    let left: u64 = 0
+    let right = boundaries.len()
+    while left < right {
+        let mid = left + (right - left) / 2
+        if boundaries[mid] < index { left = mid + 1 } else { right = mid }
+    }
+    left
+}
+
+priv fn caret_cells(line: ShapedLine) -> Vec<CaretCell> {
+    let out: Vec<CaretCell> = []
+    let boundaries = grapheme_boundaries(line.text)
+    let cell_indices = Vec.with_capacity<u64>(boundaries.len())
+    for _ in boundaries { cell_indices.push(std.u64.MAX) }
+    for run in line.runs {
+        for glyph in run.glyphs {
+            if glyph.advance.value <= 0.0 || glyph.index >= line.text.len() { continue }
+            let start = lower_boundary(boundaries, glyph.index)
+            if boundaries[start] > glyph.index { start -= 1 }
+            let end = lower_boundary(boundaries, std.num.min(line.text.len(), glyph_end(line, glyph)))
+            if end <= start { continue }
+            let width = glyph.advance.value / (end - start).to_f32()
+            for i in 0..end - start {
+                let logical = if run.direction == .Rtl { end - 1 - i } else { start + i }
+                let left = glyph.position.x.value + i.to_f32() * width
+                let existing = cell_indices[logical]
+                if existing == std.u64.MAX {
+                    cell_indices[logical] = out.len()
+                    out.push(CaretCell {
+                        start: boundaries[logical], end: boundaries[logical + 1], left,
+                        right: left + width, direction: run.direction
+                    })
+                } else {
+                    out[existing].left = std.num.min(out[existing].left, left)
+                    out[existing].right = std.num.max(out[existing].right, left + width)
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn append_selection_rects(cells: Vec<CaretCell>, range: TextRange, y: f32, height: Pixels, mut rects: Vec<Bounds<Pixels>>) {
+    let adjacent = false
+    for cell in cells {
+        if cell.start >= range.end || cell.end <= range.start {
+            adjacent = false
+            continue
+        }
+        if adjacent {
+            let prev = rects.len() - 1
+            let rect = rects[prev]
+            let left = rect.position.x.value
+            let right = left + rect.extent.width.value
+            let lo = std.num.min(left, cell.left)
+            let hi = std.num.max(right, cell.right)
+            rects[prev] = Bounds.new(point(px(lo), px(y)), size(px(hi - lo), height))
+        } else {
+            rects.push(Bounds.new(point(px(cell.left), px(y)), size(px(cell.right - cell.left), height)))
+        }
+        adjacent = true
+    }
+}
+
+pub fn ShapedLine.selection_rects(line: ShapedLine, range: TextRange, line_height: Pixels) -> Vec<Bounds<Pixels>> {
+    let rects: Vec<Bounds<Pixels>> = []
+    let snapped = selection_range(line.text, range)
+    if snapped.start < snapped.end && line_height.value > 0.0 && line_height.value.is_finite() {
+        append_selection_rects(caret_cells(line), snapped, 0.0, line_height, mut rects)
+    }
+    rects
+}
+
+priv fn wrapped_row_start(wrapped: WrappedLine, row: u64) -> u64 {
+    if row == 0 { 0 } else { snap_to_grapheme_boundary(wrapped.line.text, wrapped.wrap_boundaries[row - 1]) }
+}
+
+priv fn wrapped_row_end(wrapped: WrappedLine, row: u64) -> u64 {
+    if row >= wrapped.wrap_boundaries.len() { wrapped.line.text.len() } else { wrapped_row_start(wrapped, row + 1) }
+}
+
+priv fn wrapped_row_cells(cells: Vec<CaretCell>, start: u64, end: u64) -> Vec<CaretCell> {
+    let out: Vec<CaretCell> = []
+    let right = 0.0f32
+    let previous: Option<CaretCell> = .None
+    let adjacent = false
+    for cell in cells {
+        if cell.start < start || cell.start >= end { adjacent = false; continue }
+        let gap = if adjacent && previous is .Some(prev) { cell.left - prev.right } else { 0.0 }
+        let left = right + gap
+        right = left + cell.right - cell.left
+        out.push(CaretCell { left, right, ..cell })
+        previous = .Some(cell)
+        adjacent = true
+    }
+    out
+}
+
+pub fn WrappedLine.selection_rects(wrapped: WrappedLine, range: TextRange, line_height: Pixels) -> Vec<Bounds<Pixels>> {
+    let rects: Vec<Bounds<Pixels>> = []
+    let selected = selection_range(wrapped.line.text, range)
+    if selected.start >= selected.end || line_height.value <= 0.0 || !line_height.value.is_finite() { return rects }
+    if wrapped.wrap_boundaries.is_empty() { return wrapped.line.selection_rects(selected, line_height) }
+    let cells = caret_cells(wrapped.line)
+    for row in 0..wrapped.line_count() {
+        let start = wrapped_row_start(wrapped, row)
+        let end = wrapped_row_end(wrapped, row)
+        if selected.start >= end || selected.end <= start { continue }
+        let row_cells = wrapped_row_cells(cells, start, end)
+        append_selection_rects(row_cells, selected, row.to_f32() * line_height.value, line_height, mut rects)
+    }
+    rects
+}
+
+priv fn caret_edge(cell: CaretCell, trailing: bool) -> f32 {
+    if (cell.direction == .Rtl) != trailing { cell.right } else { cell.left }
+}
+
+priv fn caret_x(cells: Vec<CaretCell>, index: u64) -> f32 {
+    let x = 0.0f32
+    let nearest: u64 = 0
+    for cell in cells {
+        if cell.start == index { return caret_edge(cell, false) }
+        if cell.end <= index && cell.end >= nearest {
+            x = caret_edge(cell, true)
+            nearest = cell.end
+        }
+    }
+    x
+}
+
+pub fn WrappedLine.caret_position(wrapped: WrappedLine, index: u64, line_height: Pixels) -> Point<Pixels> {
+    let caret = snap_to_grapheme_boundary(wrapped.line.text, index)
+    let row: u64 = 0
+    while row < wrapped.wrap_boundaries.len() && wrapped_row_end(wrapped, row) <= caret { row += 1 }
+    let cells = caret_cells(wrapped.line)
+    let row_cells = if wrapped.wrap_boundaries.is_empty() { cells } else {
+        wrapped_row_cells(cells, wrapped_row_start(wrapped, row), wrapped_row_end(wrapped, row))
+    }
+    let y = if line_height.value > 0.0 && line_height.value.is_finite() { row.to_f32() * line_height.value } else { 0.0 }
+    point(px(caret_x(row_cells, caret)), px(y))
+}
+
+pub fn WrappedLine.closest_index_for_position(wrapped: WrappedLine, pos: Point<Pixels>, line_height: Pixels) -> u64 {
+    let last = wrapped.line_count() - 1
+    let row = if line_height.value <= 0.0 || !line_height.value.is_finite() || !(pos.y.value > 0.0) {
+        0u64
+    } else {
+        std.num.min(last.to_f32(), (pos.y.value / line_height.value).floor()).to_u64()
+    }
+    let start = wrapped_row_start(wrapped, row)
+    let cells = caret_cells(wrapped.line)
+    let row_cells = if wrapped.wrap_boundaries.is_empty() { cells } else {
+        wrapped_row_cells(cells, start, wrapped_row_end(wrapped, row))
+    }
+    let closest = start
+    let distance = std.f32.MAX
+    for cell in row_cells {
+        let left = (pos.x.value - cell.left).abs()
+        let right = (pos.x.value - cell.right).abs()
+        if left < distance {
+            distance = left
+            closest = if cell.direction == .Rtl { cell.end } else { cell.start }
+        }
+        if right < distance {
+            distance = right
+            closest = if cell.direction == .Rtl { cell.start } else { cell.end }
+        }
+    }
+    closest
+}

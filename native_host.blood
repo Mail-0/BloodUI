@@ -329,6 +329,7 @@ pub enum NativeEvent {
     Mouse(MouseEvent)
     KeyDown(KeyDownEvent)
     KeyUp(KeyUpEvent)
+    Ime(ImeEvent)
     Resize(Size<Pixels>)
     Focus(bool)
     Close
@@ -377,7 +378,7 @@ priv fn native_key(code: i32, modifiers: Modifiers) -> Option<Keystroke> {
     .Some(Keystroke { key: normalized, modifiers, key_char })
 }
 
-pub fn translate_host_event(ev: ui.engine.HostEvent, scale_factor: f32) -> Option<NativeEvent> {
+pub fn translate_host_event(ev: ui.engine.HostEvent, scale_factor: f32, ime_text: str = "") -> Option<NativeEvent> {
     let scale = native_scale(scale_factor) / 16.0
     let mods = ui.engine.mac_mods(ev.mods)
     let modifiers = Modifiers { control: mods.ctrl, platform: mods.cmd, alt: mods.opt, shift: mods.shift }
@@ -396,6 +397,17 @@ pub fn translate_host_event(ev: ui.engine.HostEvent, scale_factor: f32) -> Optio
             let .Some(keystroke) = native_key(ev.b, Modifiers {}) else { return .None }
             .Some(.KeyDown(KeyDownEvent { keystroke: Keystroke { modifiers, ..keystroke }, is_held: (ev.mods & ui.engine.MOD_REPEAT) != 0 }))
         }
+        ui.engine.EV_PREEDIT => {
+            if ev.mods == 0 { return .Some(.Ime(.Cancel)) }
+            if ime_text.is_empty() { return .None }
+            let start = native_ime_offset(ime_text, ev.a)
+            let end = native_ime_offset(ime_text, ev.b)
+            let cursor = TextRange { start: std.num.min(start, end), end: std.num.max(start, end) }
+            .Some(.Ime(.Preedit { text: ime_text.clone(), cursor }))
+        }
+        ui.engine.EV_COMMIT => {
+            if ime_text.is_empty() { .None } else { .Some(.Ime(.Commit(ime_text.clone()))) }
+        }
         ui.engine.EV_KEY_UP => {
             let .Some(keystroke) = native_key(ev.a, modifiers) else { return .None }
             .Some(.KeyUp(KeyUpEvent { keystroke }))
@@ -406,6 +418,17 @@ pub fn translate_host_event(ev: ui.engine.HostEvent, scale_factor: f32) -> Optio
         ui.engine.EV_QUIT => .Some(.Close)
         _ => .None
     }
+}
+
+priv fn native_ime_offset(text: str, offset: i32) -> u64 {
+    let index = std.num.min(text.len(), std.num.max(0, offset).to_u64())
+    while !text.is_char_boundary(index) { index -= 1 }
+    index
+}
+
+priv fn native_ime_clear_before_commit(ev: ui.engine.HostEvent, next: ui.engine.HostEvent) -> bool {
+    ev.kind == ui.engine.EV_PREEDIT && ev.mods == 0 &&
+        next.kind == ui.engine.EV_COMMIT && (next.mods & ui.engine.COMMIT_COMPOSED) != 0
 }
 
 priv fn native_host_point(ev: ui.engine.HostEvent, scale: f32) -> Point<Pixels> {
@@ -445,6 +468,28 @@ pub fn NativeWindow.present(native: NativeWindow, frame: NativeFrame) -> u64 nee
         frame.runs.view_of(), frame.text_bytes.view_of(), frame.strokes.view_of(), frame.images.view_of(), frame.clips.view_of(), 0, 0)
 }
 
+pub fn NativeWindow.set_ime_anchor_rect(mut native: NativeWindow, rect: Bounds<Pixels>) needs { ui.WindowHost } {
+    native.set_ime_cursor(rect, TextRange { start: 0, end: 0 })
+}
+
+pub fn NativeWindow.set_ime_cursor(mut native: NativeWindow, rect: Bounds<Pixels>, selection_utf16: TextRange) needs { ui.WindowHost } {
+    native.window.set_ime_anchor_rect(rect)
+    if native.handle == 0 { return }
+    let anchor = native_rect(rect, native.window.scale_factor())
+    let cursor = ui.ImeCursor.at(anchor, std.num.min(selection_utf16.start, 0xFFFFFFFF).to_u32(),
+        std.num.min(selection_utf16.end, 0xFFFFFFFF).to_u32())
+    let _ = ui.WindowHost.set_ime_cursor(native.handle, [cursor])
+}
+
+pub fn NativeWindow.clear_ime_anchor_rect(mut native: NativeWindow) needs { ui.WindowHost } {
+    native.window.clear_ime_anchor_rect()
+    if native.handle != 0 { let _ = ui.WindowHost.set_ime_cursor(native.handle, [ui.ImeCursor.inactive()]) }
+}
+
+pub fn NativeWindow.ime_anchor_rect(native: NativeWindow) -> Option<Bounds<Pixels>> {
+    native.window.ime_anchor_rect()
+}
+
 pub fn NativeWindow.poll_events(mut native: NativeWindow, wait_ms: u64) -> Vec<NativeEvent> needs { ui.WindowHost } {
     let woken = consume_native_wakeup(mut native)
     if native.handle == 0 { return [] }
@@ -460,14 +505,19 @@ priv fn consume_native_wakeup(mut native: NativeWindow) -> bool {
     woken
 }
 
-priv fn dispatch_native_events(mut native: NativeWindow, raw: [ui.engine.HostEvent]) -> Vec<NativeEvent> {
+priv fn dispatch_native_events(mut native: NativeWindow, raw: [ui.engine.HostEvent]) -> Vec<NativeEvent> needs { ui.WindowHost } {
     let events: Vec<NativeEvent> = []
-    for event in raw {
-        if event.kind == ui.engine.EV_TICK {
+    for i in 0..raw.len() {
+        let ev = raw[i]
+        if ev.kind == ui.engine.EV_TICK {
             native.window.invalidate()
             continue
         }
-        let .Some(event) = translate_host_event(event, native.window.scale_factor()) else { continue }
+        if i + 1 < raw.len() && native_ime_clear_before_commit(ev, raw[i + 1]) { continue }
+        let ime_text = if ev.kind == ui.engine.EV_PREEDIT || ev.kind == ui.engine.EV_COMMIT {
+            ui.field_ime_text(native.handle, ev)
+        } else { "" }
+        let .Some(event) = translate_host_event(ev, native.window.scale_factor(), ime_text) else { continue }
         match move event {
             .Mouse(.Down(down)) => {
                 native.pointer = down.position
