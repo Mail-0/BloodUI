@@ -238,6 +238,7 @@ impl Render for Empty {
 }
 
 type Callback<E> = Box<dyn Fn(&E, &mut Window, &mut App)>;
+type ActionCallback = Box<dyn Fn(&dyn Action, &mut Window, &mut App) -> bool>;
 
 #[derive(Default)]
 pub(crate) struct Listeners {
@@ -246,7 +247,7 @@ pub(crate) struct Listeners {
     pub up: Vec<(MouseButton, Callback<MouseUpEvent>)>,
     pub motion: Vec<Callback<MouseMoveEvent>>,
     pub key: Vec<Callback<KeyDownEvent>>,
-    pub action: Vec<Callback<dyn Action>>,
+    pub action: Vec<ActionCallback>,
     pub focus: Option<FocusHandle>,
     pub key_context: Option<String>,
 }
@@ -530,6 +531,9 @@ pub trait InteractiveElement: Sized {
             .push(Box::new(move |action, window, cx| {
                 if let Some(action) = (action as &dyn Any).downcast_ref::<A>() {
                     listener(action, window, cx);
+                    true
+                } else {
+                    false
                 }
             }));
         self

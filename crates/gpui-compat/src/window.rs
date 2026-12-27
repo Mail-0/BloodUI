@@ -514,8 +514,12 @@ impl Window {
                 let action = self.match_binding(cx, &targets, &route, keystroke.clone());
                 if let Some(action) = action {
                     for &i in &route {
+                        let mut handled = false;
                         for callback in &targets[i].listeners.action {
-                            callback(action.as_ref(), self, cx);
+                            handled |= callback(action.as_ref(), self, cx);
+                        }
+                        if handled {
+                            return;
                         }
                         if !self.propagate {
                             break;

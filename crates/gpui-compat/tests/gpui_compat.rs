@@ -4,7 +4,7 @@ use gpui::{
     WindowOptions,
 };
 
-actions!(tests, [Increment]);
+actions!(tests, [Increment, ParentAction, UnhandledAction]);
 
 #[derive(IntoElement)]
 struct Label<T: ToString + 'static>(T);
@@ -29,6 +29,11 @@ impl Render for Counter {
             .p(px(8.0))
             .gap(px(4.0))
             .bg(rgb(0x102030))
+            .on_action(|_: &Increment, _, _| panic!("focused child handled Increment"))
+            .on_action(cx.listener(|counter, _: &ParentAction, _, cx| {
+                counter.value += 8;
+                cx.notify();
+            }))
             .child(
                 div()
                     .id("button")
@@ -45,6 +50,10 @@ impl Render for Counter {
                         counter.value += 2;
                         cx.notify();
                     }))
+                    .on_key_down(cx.listener(|counter, event: &gpui::KeyDownEvent, _, _| {
+                        assert_eq!(event.keystroke.key, "u");
+                        counter.value += 16;
+                    }))
                     .child(Label(self.value)),
             )
     }
@@ -55,6 +64,10 @@ fn counter_layout_focus_input_and_tasks_use_the_headless_runtime() -> anyhow::Re
     let cx = TestAppContext::new();
     let window = cx.update(|cx| {
         cx.bind_keys([KeyBinding::new("ctrl-k ctrl-i", Increment, Some("Counter"))]);
+        cx.bind_keys([
+            KeyBinding::new("p", ParentAction, None),
+            KeyBinding::new("u", UnhandledAction, None),
+        ]);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -111,6 +124,16 @@ fn counter_layout_focus_input_and_tasks_use_the_headless_runtime() -> anyhow::Re
     })?;
     cx.run_until_parked();
     assert_eq!(cx.read(|cx| window.read(cx).unwrap().value), 7);
+    cx.update(|cx| {
+        window.update_window(cx, |window, _| {
+            let mut printable = Keystroke::parse("p").unwrap();
+            printable.key_char = Some("p".into());
+            assert!(window.queue_keystroke(printable));
+            assert!(window.queue_keystroke(Keystroke::parse("u").unwrap()));
+        })
+    })?;
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| window.read(cx).unwrap().value), 31);
     cx.update(|cx| {
         cx.background_executor()
             .block(cx.background_spawn(async { 42 }))
