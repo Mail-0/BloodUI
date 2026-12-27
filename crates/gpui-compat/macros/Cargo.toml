@@ -1,0 +1,12 @@
+[package]
+name = "gpui-compat-macros"
+version = "0.2.2"
+edition = "2021"
+publish = false
+
+[lib]
+proc-macro = true
+
+[dependencies]
+quote = "1"
+syn = "2"

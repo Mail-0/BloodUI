@@ -15,10 +15,13 @@ It provides both a native window host (backed by Blood's `ui.WindowHost`) and a 
 | `scroll.blood`, `elements_extra.blood` | Scroll state, virtual lists, custom scene drawing, sprites, anchored children, and overlays |
 | `os_integration.blood` | Clipboard, drag-and-drop, menu, IME, and accessibility data and state |
 | `registry/`, `cli/`, `site/` | Copy-in `.blood` UI kit components (`bloodui.kit`), native `blood-ui` CLI, and static Astro docs/registry site |
+| `c_abi.blood`, `crates/gpui-compat/` | C ABI for the BloodUI engine and a Rust compatibility crate for the core GPUI application API |
 
 `NativeWindow` opens native OS windows, presents `NativeFrame`s via `ui.WindowHost`, polls native input and display scale changes, updates the native cursor, accesses the native clipboard, and uploads decoded images and rasterized SVGs. `NativeApp` routes events to windows sharing one `App`, and `WindowManager` provides equivalent routing for headless windows. File pickers use `osascript` on macOS or `zenity` on Linux; the headless host returns no selection.
 
 BloodUI compiles menus and accessibility trees for the native host and routes menu, accessibility, and file-drop events when supplied. The pinned host still lacks native menu installation and context menu display, OS file-drop delivery, and Linux accessibility export. The macOS host supports accessibility tree updates and announcements. Native IME is not bridged.
+
+Rust applications using GPUI 0.2.2 can try the [BloodUI-backed `gpui` crate](crates/gpui-compat/README.md) on Linux and macOS. It provides the core app, entity, element, input and task APIs, not the entire upstream surface.
 
 ```blood
 let cx = TestAppContext.new()
