@@ -107,6 +107,7 @@ pub struct ImeState {
     priv selection: TextRange
     priv marked: Option<TextRange>
     priv caret_at_start: bool = false
+    priv replaced_selection: Option<str> = .None
 }
 
 pub fn ImeState.new(move text: str) -> ImeState {
@@ -144,6 +145,7 @@ priv fn ime_replace_range(mut state: ImeState, range: TextRange, replacement: st
     text.push(state.text[range.end..state.text.len()])
     state.text = move text
     state.marked = .None
+    state.replaced_selection = .None
     state.selection = TextRange { start: cursor, end: cursor }
     state.caret_at_start = false
 }
@@ -151,7 +153,13 @@ priv fn ime_replace_range(mut state: ImeState, range: TextRange, replacement: st
 pub fn ImeState.mark(mut state: ImeState, text: str, selection: TextRange) -> () fails { ImeError } {
     if !valid_text_range(text, selection) { fail .InvalidRange }
     let range = state.marked ?? state.selection
+    let replaced: Option<str> = if state.marked.is_some() {
+        state.replaced_selection.clone()
+    } else if range.start < range.end {
+        .Some(state.text[range.start..range.end].clone())
+    } else { .None }
     state.replace(range, text)?
+    state.replaced_selection = move replaced
     state.marked = .Some(TextRange { start: range.start, end: range.start + text.len() })
     state.selection = TextRange { start: range.start + selection.start, end: range.start + selection.end }
 }
@@ -161,22 +169,30 @@ pub fn ImeState.commit(mut state: ImeState, text: str) -> () fails { ImeError } 
     state.replace(range, text)?
 }
 
-pub fn ImeState.unmark(mut state: ImeState) { state.marked = .None }
+pub fn ImeState.unmark(mut state: ImeState) {
+    state.marked = .None
+    state.replaced_selection = .None
+}
+
+priv fn ime_cancel(mut state: ImeState) -> () fails { ImeError } {
+    if state.marked is .Some(range) {
+        let original = state.replaced_selection.clone() ?? ""
+        state.replace(range, original)?
+        state.selection = TextRange { start: range.start, end: range.start + original.len() }
+    } else { state.unmark() }
+}
 
 pub fn ImeState.apply_event(mut state: ImeState, event: ImeEvent) -> () fails { ImeError } {
     match event {
         .Preedit { text, cursor } => {
-            if text.is_empty() && state.marked is .Some(range) {
-                state.replace(range, "")?
+            if text.is_empty() && state.marked.is_some() {
+                ime_cancel(mut state)?
             } else {
                 state.mark(text, cursor)?
             }
         }
         .Commit(text) => state.commit(text)?,
-        .Cancel => {
-            if state.marked is .Some(range) { state.replace(range, "")? }
-            else { state.unmark() }
-        }
+        .Cancel => ime_cancel(mut state)?,
     }
 }
 

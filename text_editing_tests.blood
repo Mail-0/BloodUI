@@ -65,6 +65,20 @@ test "cancel and empty preedit remove only the uncommitted text" {
     assert state.text() == "ab" && state.selection() == range && state.marked_range().is_none()
 }
 
+test "cancel and empty preedit restore the original selection after multiple updates" {
+    let state = ImeState.new("aé!")
+    let selection = TextRange { start: 1, end: 3 }
+    state.set_selection(selection)?
+    let cursor = TextRange { start: 0, end: 0 }
+    state.apply_event(.Preedit { text: "x", cursor })?
+    state.apply_event(.Preedit { text: "xyz", cursor })?
+    state.apply_event(.Cancel)?
+    assert state.text() == "aé!" && state.selection() == selection && state.marked_range().is_none()
+    state.apply_event(.Preedit { text: "x", cursor })?
+    state.apply_event(.Preedit { text: "", cursor })?
+    assert state.text() == "aé!" && state.selection() == selection && state.marked_range().is_none()
+}
+
 test "IME candidate anchors follow the caret or the visual start of marked text" {
     let system = TextSystem.new()
     let state = ImeState.new("ab")
