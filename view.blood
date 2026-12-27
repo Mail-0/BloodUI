@@ -84,8 +84,10 @@ priv fn resolve_view_children(move children: Vec<AnyElement>, mut window: Window
 }
 
 pub fn Window.render_with_app<E: IntoElement>(mut window: Window, move element: E, mut app: App) -> PaintFrame fails { AppError, LayoutError, ElementError } {
+    window.begin_ui()
     let root = resolve_views(IntoElement.into_element(move element), mut window, mut app)?
-    window.render(move root)?
+    let node = root.into_ui(mut window.ui)
+    window.finish_ui(node)?
 }
 
 pub fn Window.render_view(mut window: Window, view: AnyView, mut app: App) -> PaintFrame fails { AppError, LayoutError, ElementError } {

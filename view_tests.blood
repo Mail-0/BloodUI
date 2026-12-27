@@ -21,6 +21,31 @@ impl Render for ParityCounter {
     }
 }
 
+impl Render for ParityLabel {
+    fn render(mut label: Self, mut window: Window, mut _: Context<Self>) -> AnyElement {
+        div().size(.Px(label.width), .Px(50.0))
+            .push_text(SharedString.new("arena text"), mut window.ui)
+            .push(div().id(ElementId.new("arena-child")).size(.Px(10.0), .Px(10.0)), mut window.ui)
+            .child(div().id(ElementId.new("owned-child")).size(.Px(10.0), .Px(10.0))).into_element()
+    }
+}
+
+test "entity rendering retains pushed arena children alongside owned children" {
+    let app = App.new()
+    defer app.close()
+    let window = Window.new(WindowId { value: 0 }, window_options(100.0, 100.0))?
+    let label = app.new_entity(ParityLabel { width: 80.0 })?
+    let frame = window.render_with_app(div().child(label), mut app)?
+    assert frame.hitboxes.len() == 2
+    assert frame.hitboxes[0].element_id == .Some(ElementId.new("arena-child"))
+    assert frame.hitboxes[1].element_id == .Some(ElementId.new("owned-child"))
+    let found = false
+    for command in frame.commands {
+        if command is .Text { content, .. } && content == "arena text" { found = true }
+    }
+    assert found
+}
+
 test "render composes a mutable entity view with a consuming component" {
     let app = App.new()
     defer app.close()
