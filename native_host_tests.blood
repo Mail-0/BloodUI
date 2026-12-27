@@ -107,7 +107,7 @@ test "native event translation maps keyboard, focus and close and ignores unsupp
 test "native drag movement follows the most recently pressed button until release or blur" {
     provide { ui.WindowHost } {
         let bounds = native_test_bounds(0.0, 0.0, 40.0, 32.0)
-        let window = Window.new(WindowId { value: 0 }, WindowOptions { bounds: .Windowed { bounds } })?
+        let window = Window.new(WindowId { value: 0 }, WindowOptions { bounds: .Windowed { bounds }, title: "Drag" })?
         let native = NativeWindow { handle: 0, wakeup: WakeupHandle.headless(), window, pointer: point(px(0.0), px(0.0)) }
         defer {
             if move native.close() is .Err(open_window) {
