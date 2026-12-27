@@ -1,0 +1,94 @@
+namespace bloodui
+
+priv fn bench_frame_text(frame: BenchFrame) -> str { std.text.from_utf8_lossy(frame.native.text_bytes.view_of()) }
+
+test "frame stats report nearest-rank percentiles and budget overruns" {
+    let stats = FrameStats {}
+    for i in 1..101u64 { stats.record(FrameSample { render_ns: i * 3, compile_ns: i * 2, present_ns: 0 }) }
+    let total = stats.percentiles(.Total)
+    assert total == FramePercentiles { p50: 250, p90: 450, p95: 475, p99: 495, max: 500 }
+    assert stats.percentiles(.Compile).p90 == 180 && stats.percentiles(.Present).max == 0
+    assert FrameBudget.at_hz(144).ns == 6944444 && FrameBudget.at_hz(0).ns == 0
+    assert stats.overruns(FrameBudget { hz: 0, ns: 475 }) == 5
+    assert stats.summary(FrameBudget { hz: 144, ns: 475 }).contains("p99=495")
+    assert FrameStats {}.percentiles(.Total) == FramePercentiles {}
+}
+
+test "dashboard table bench renders every non-virtualized row and routes hover scroll and click" {
+    assert DashboardTable.new(3000, size(px(1280.0), px(800.0))).rows.len() * DASHBOARD_ELEMENTS_PER_ROW >= 36000
+    let bench = DashboardBench.open(300)?
+    defer bench.close()
+    let refresh = bench.frame(.Refresh)?
+    assert refresh.paint.hitboxes.len() >= dashboard_visible_rows()
+    assert refresh.checksum() > 0 && bench_frame_text(refresh).contains("#10000") && bench_frame_text(refresh).contains("Grace Hopper")
+    let _ = bench.frame(.Hover)?
+    assert bench.cx.app.read(bench.table()) { table => table.hovered }? is .Some(2)
+    let _ = bench.frame(.Scroll)?
+    assert bench.cx.app.read(bench.table()) { table => table.scroll_y }? == 10.0
+    let _ = bench.frame(.Click)?
+    assert bench.cx.app.read(bench.table()) { table => table.selected }?.is_some()
+    assert bench.stats.len() == 4
+}
+
+priv fn bench_find_run(frame: BenchFrame, needle: str) -> Option<TextRun> {
+    for batch in frame.paint.batches {
+        if batch is .TextRuns(runs) { for run in runs { if run.text.contains(needle) { return .Some(run.clone()) } } }
+    }
+    .None
+}
+
+test "dashboard click hits a row on the first measured frame" {
+    let bench = DashboardBench.open(30)?
+    defer bench.close()
+    let _ = bench.frame(.Click)?
+    assert bench.cx.app.read(bench.table()) { table => table.selected }?.is_some()
+}
+
+test "realistic workspace typing inserts at the caret and streamed tokens stay visible" {
+    let bench = RealisticBench.open()?
+    defer bench.close()
+    let typed = bench.frame(.Typing)?
+    assert bench_frame_text(typed).contains("=b")
+    let (line, col) = bench.cx.app.read(bench.workspace()) { ws => (ws.lines[ws.cursor_line].clone(), ws.cursor_col) }?
+    assert col == 17 && line.byte(16) == 98 && line == workspace_insert(workspace_source_line(140), 16, "b")
+    for i in 0..400u64 {
+        let frame = bench.frame(.AgentStreaming)?
+        if i == 399 {
+            let .Some(run) = bench_find_run(frame, "token$i") else { assert false; return }
+            let .Some(mask) = run.content_mask else { assert false; return }
+            assert run.bounds.position.y.value >= mask.bounds.position.y.value
+            assert run.bounds.bottom_right().y.value <= mask.bounds.bottom_right().y.value
+            assert run.bounds.bottom_right().x.value <= mask.bounds.bottom_right().x.value
+        }
+    }
+    let streamed = bench.cx.app.read(bench.workspace()) { ws => ws.messages[ws.messages.len() - 1].body.clone() }?
+    assert streamed.contains("token399")
+}
+
+test "realistic workspace bench drives all nine GPUI frame scenarios" {
+    let bench = RealisticBench.open()?
+    defer bench.close()
+    let full = bench.frame(.FullRefresh)?
+    assert full.native.quads.len() > 40 && full.native.runs.len() > 200 && full.native.images.len() > 10
+    assert bench_frame_text(full).contains("render_item_120") && !bench_frame_text(full).contains("complete_item_0")
+    let _ = bench.frame(.CursorBlink)?
+    assert !bench.cx.app.read(bench.workspace()) { ws => ws.cursor_visible }?
+    assert bench_frame_text(bench.frame(.Typing)?).contains("complete_item_0")
+    let _ = bench.frame(.EditorScroll)?
+    let _ = bench.frame(.ProjectPanelNavigation)?
+    let streaming = bench.frame(.AgentStreaming)?
+    assert bench_frame_text(streaming).contains("token0")
+    let _ = bench.frame(.Hover)?
+    let _ = bench.frame(.WindowResize)?
+    let _ = bench.frame(.FontZoom)?
+    let (scroll, selected, hovered, width, font) = bench.cx.app.read(bench.workspace()) { ws => (ws.scroll_line, ws.selected_entry, ws.hovered_entry, ws.viewport.width.value, ws.font_size) }?
+    assert scroll == 123 && selected == 1 && hovered is .Some(7) && width == 1536.0 && font == 20.0
+    assert bench.stats.len() == 9
+}
+
+test "realistic workspace typing keeps the caret on short lines" {
+    let ws = RealisticWorkspace.new(size(px(WORKSPACE_VIEWPORT_WIDTH), px(WORKSPACE_VIEWPORT_HEIGHT)))
+    ws.cursor_line = 143
+    ws.type_char(1)
+    assert ws.cursor_col == 2 && ws.lines[143] == "}b"
+}
