@@ -1,0 +1,95 @@
+namespace bloodui
+
+pub trait Render {
+    fn render(mut view: Self, mut window: Window, mut cx: Context<Self>) -> AnyElement from {}
+}
+
+pub trait RenderOnce {
+    fn render(move component: Self) -> AnyElement
+}
+
+@derive(Copy)
+pub struct Component<T> { priv value: T }
+
+pub fn component<T: RenderOnce>(move value: T) -> Component<T> { Component { value } }
+
+impl<T: RenderOnce> IntoElement for Component<T> {
+    fn into_element(move item: Self) -> AnyElement { RenderOnce.render(move item.value) }
+}
+
+@derive(Copy)
+pub struct AnyView {
+    priv owner: u64
+    priv id: EntityId
+    priv draw: fn(u64, EntityId, mut Window, mut App) -> Result<AnyElement, AppError>
+}
+
+pub fn AnyView.new<T: Render + std.Storable>(entity: Entity<T>) -> AnyView {
+    let draw: fn(u64, EntityId, mut Window, mut App) -> Result<AnyElement, AppError> = { owner, id, window, app => render_entity<T>(owner, id, mut window, mut app) }
+    AnyView { owner: entity_owner(entity), id: entity.id(), draw }
+}
+
+pub fn Entity.into_any_view<T: Render + std.Storable>(entity: Entity<T>) -> AnyView { AnyView.new(entity) }
+
+pub fn AnyView.entity_id(view: AnyView) -> EntityId { view.id }
+
+priv fn render_entity<T: Render + std.Storable>(owner: u64, id: EntityId, mut window: Window, mut app: App) -> Result<AnyElement, AppError> {
+    try app.update_entity(make_entity<T>(owner, id)) { state, cx => Render.render(mut state, mut window, mut cx) }
+}
+
+impl IntoElement for AnyView {
+    fn into_element(move item: Self) -> AnyElement { .View(item) }
+}
+
+impl<T: Render + std.Storable> IntoElement for Entity<T> {
+    fn into_element(move item: Self) -> AnyElement { .View(AnyView.new(item)) }
+}
+
+priv fn resolve_views(move element: AnyElement, mut window: Window, mut app: App) -> AnyElement fails { AppError } {
+    match move element {
+        .View(view) => {
+            let draw = view.draw
+            let rendered = (draw(view.owner, view.id, mut window, mut app)?).clone()
+            resolve_views(move rendered, mut window, mut app)?
+        }
+        .Div(container) => .Div(resolve_div_views(move container, mut window, mut app)?)
+        .Anchored(anchor) => {
+            anchor.container = resolve_div_views(move anchor.container, mut window, mut app)?
+            .Anchored(move anchor)
+        }
+        .Cached(cached_el) => {
+            if has_live_cached_child(cached_el) {
+                return resolve_views(live_cached_child(move cached_el), mut window, mut app)?
+            }
+            cached_el.child = resolve_view_children(move cached_el.child, mut window, mut app)?
+            .Cached(move cached_el)
+        }
+        .Deferred(overlay) => {
+            overlay.child = resolve_view_children(move overlay.child, mut window, mut app)?
+            .Deferred(move overlay)
+        }
+        other => other
+    }
+}
+
+priv fn resolve_div_views(move container: Div, mut window: Window, mut app: App) -> Div fails { AppError } {
+    container.contents = resolve_view_children(move container.contents, mut window, mut app)?
+    container
+}
+
+priv fn resolve_view_children(move children: Vec<AnyElement>, mut window: Window, mut app: App) -> Vec<AnyElement> fails { AppError } {
+    let resolved = Vec.with_capacity(children.len())
+    for child in move children { resolved.push(resolve_views(move child, mut window, mut app)?) }
+    resolved
+}
+
+pub fn Window.render_with_app<E: IntoElement>(mut window: Window, move element: E, mut app: App) -> PaintFrame fails { AppError, LayoutError, ElementError } {
+    window.begin_ui()
+    let root = resolve_views(IntoElement.into_element(move element), mut window, mut app)?
+    let node = root.into_ui(mut window.ui)
+    window.finish_ui(node)?
+}
+
+pub fn Window.render_view(mut window: Window, view: AnyView, mut app: App) -> PaintFrame fails { AppError, LayoutError, ElementError } {
+    window.render_with_app(view, mut app)?
+}

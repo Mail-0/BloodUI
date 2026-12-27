@@ -7,6 +7,7 @@ pub struct Div {
     priv first_child: u32 = LAYOUT_NONE
     priv last_child: u32 = LAYOUT_NONE
     priv child_count: u32 = 0
+    priv interaction: Vec<Interactivity> = []
 }
 
 pub fn div() -> Div { Div { element_id: .None, style: Style {}, contents: [] } }
@@ -191,11 +192,18 @@ pub fn Div.bottom(move item: Div, len: Length) -> Div {
     item.style.layout.rare[0].inset.bottom = len
     item
 }
-pub fn Div.cursor_pointer(move item: Div) -> Div { item.style.cursor = .Pointer; item }
 pub fn Div.cursor_text(move item: Div) -> Div { item.style.cursor = .Text; item }
 
+pub fn Div.when(move item: Div, condition: bool, f: (move Div) -> Div) -> Div {
+    Styled.when(move item, condition, f)
+}
+
+pub fn Div.when_some<T>(move item: Div, move option: Option<T>, f: (move Div, move T) -> Div) -> Div {
+    Styled.when_some(move item, move option, f)
+}
+
 priv fn request_div(move div: Div, mut tree: LayoutTree, mut system: TextSystem, cache: ViewCache) -> ElementLayout fails { LayoutError } {
-    let Div { element_id, style, contents, .. } = move div
+    let Div { element_id, style, contents, interaction, .. } = move div
     let children: Vec<ElementLayout> = []
     let ids: Vec<LayoutId> = []
     for child in move contents {
@@ -204,7 +212,7 @@ priv fn request_div(move div: Div, mut tree: LayoutTree, mut system: TextSystem,
         children.push(move requested)
     }
     let layout_id = tree.add_node(style.layout.clone(), move ids)?
-    ElementLayout { layout_id, element_id, style, shaped_text: .None, children }
+    ElementLayout { layout_id, element_id, style, shaped_text: .None, children, interaction }
 }
 
 impl IntoElement for Div {

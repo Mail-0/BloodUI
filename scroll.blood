@@ -166,3 +166,58 @@ pub fn ListState.scroll_to_item(mut list: ListState, index: u64) -> bool {
     let _ = list.scroll_handle.scroll_by(px(0.0), px(y.value - list.scroll_handle.offset().y.value))
     true
 }
+
+pub struct List {
+    priv state: ListState
+    priv render_item: fn(u64) -> AnyElement
+    priv style: Style
+}
+
+pub fn list(move state: ListState, render_item: fn(u64) -> AnyElement) -> List {
+    let extent = state.scroll_handle.viewport().size()
+    let container = div().size(.Px(extent.width.value), .Px(extent.height.value)).flex_shrink_0().overflow_hidden()
+    List { state, render_item, style: move container.style }
+}
+
+impl Styled for List {
+    fn refine(move item: Self, move refinement: StyleRefinement) -> Self {
+        item.style.refine(move refinement)
+        item
+    }
+}
+
+priv fn list_axis_limit(value: Pixels, min: Length, max: Length) -> Pixels {
+    let minimum = if min is .Px(n) { nonnegative_extent(n) } else { 0.0 }
+    let maximum = if max is .Px(n) { nonnegative_extent(n) } else { std.f32.MAX }
+    px(limit(nonnegative_extent(value.value), minimum, maximum))
+}
+
+impl IntoElement for List {
+    fn into_element(move item: Self) -> AnyElement {
+        let viewport = item.state.scroll_handle.viewport()
+        let box_size = item.style.layout.box_size
+        let width = if box_size.width is .Px(width) { px(width) } else { viewport.size().width }
+        let height = if box_size.height is .Px(height) { px(height) } else { viewport.size().height }
+        if item.style.layout.rare.get_view(0) is .Some(rare) {
+            width = list_axis_limit(width, rare.min_size.width, rare.max_size.width)
+            height = list_axis_limit(height, rare.min_size.height, rare.max_size.height)
+        }
+        let content = item.state.scroll_handle.content_size()
+        item.state.scroll_handle.set_geometry(Bounds.new(viewport.origin(), size(width, height)), content)
+        let visible = item.state.visible_range()
+        let handle = item.state.scroll_handle
+        let offset = handle.offset()
+        let width = std.num.max(handle.viewport().size().width.value, handle.content_size().width.value)
+        let render = item.render_item
+        let container = Div { element_id: .None, style: move item.style, contents: [] }
+        for index in visible.start..visible.end {
+            let top = item.state.offsets[index]
+            let height = item.state.offsets[index + 1] - top
+            if height <= 0.0 { continue }
+            let row = div().absolute().left(.Px(-offset.x.value)).top(.Px(top - offset.y.value))
+                .size(.Px(width), .Px(height)).overflow_hidden().child(render(index))
+            container = container.child(move row)
+        }
+        container.into_element()
+    }
+}

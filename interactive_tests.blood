@@ -1,0 +1,135 @@
+namespace bloodui
+
+@derive(Copy)
+priv struct ElementEvents { priv downs: u64 = 0, priv clicks: u64 = 0, priv keys: u64 = 0, priv actions: u64 = 0 }
+impl Global for ElementEvents { fn key() -> str { "bloodui.tests.element-events" } }
+
+priv fn element_down(mut app: App, _: MouseDownEvent) -> bool {
+    let _ = app.update_global<ElementEvents, ()> { events, _ => events.downs += 1 } ?? ()
+    true
+}
+
+priv fn element_click(mut app: App, _: MouseUpEvent) -> bool {
+    let _ = app.update_global<ElementEvents, ()> { events, _ => events.clicks += 1 } ?? ()
+    true
+}
+
+priv fn element_key(mut app: App, _: KeyDownEvent) -> bool {
+    let _ = app.update_global<ElementEvents, ()> { events, _ => events.keys += 1 } ?? ()
+    true
+}
+
+priv fn element_action(mut app: App, mut action: ActionDispatch, _: FocusId) {
+    let _ = app.update_global<ElementEvents, ()> { events, _ => events.actions += 1 } ?? ()
+    action.stop_propagation()
+}
+
+priv fn styled_button(handle: FocusHandle) -> Div {
+    div().id(ElementId.new("styled-button")).size(.Px(40.0), .Px(30.0)).bg(rgb(0x111111)).cursor_pointer()
+        .hover { move style => style.bg(rgb(0x222222)) }
+        .active { move style => style.bg(rgb(0x333333)) }
+        .focus { move style => style.rounded_md().border_1().border_color(rgb(0x444444)) }
+        .track_focus(handle).on_mouse_down(element_down).on_click(element_click)
+        .on_key_down(element_key).on_action("activate", element_action)
+}
+
+priv fn button_quad(frame: PaintFrame) -> Option<Quad> {
+    if frame.batches.get_view(0) is .Some(.Quads(quads)) { return quads.get_cloned(0) }
+    .None
+}
+
+test "interactive div routes pointer key and action events through its rendered focus handle" {
+    let app = App.new()
+    defer app.close()
+    app.set_global(ElementEvents {})?
+    let window = Window.new(WindowId { value: 0 }, window_options(100.0, 100.0))?
+    let handle = window.add_focus(.None)?
+    let inside = point(px(5.0), px(5.0))
+    let outside = point(px(80.0), px(80.0))
+    let initial = window.render(styled_button(handle))?
+    assert initial.hitboxes.len() == 1 && initial.hitboxes[0].cursor == .Pointer
+    let .Some(base) = button_quad(initial) else { assert false; return }
+    assert base.background == .Some(rgb(0x111111))
+    let _ = window.dispatch_mouse(.Move(MouseMoveEvent { position: inside }), mut app)
+    let .Some(hovered) = button_quad(window.render(styled_button(handle))?) else { assert false; return }
+    assert hovered.background == .Some(rgb(0x222222))
+    assert window.dispatch_mouse(.Down(MouseDownEvent { position: inside, button: .Left }), mut app).handled
+    assert window.focused() == .Some(handle.id)
+    let .Some(active) = button_quad(window.render(styled_button(handle))?) else { assert false; return }
+    assert active.background == .Some(rgb(0x333333))
+    assert active.corner_radii.top_left == px(6.0)
+    assert active.border_widths.top == px(1.0) && active.border_color == .Some(rgb(0x444444))
+    assert window.dispatch_mouse(.Up(MouseUpEvent { position: inside, button: .Left }), mut app).handled
+    assert !window.dispatch_mouse(.Up(MouseUpEvent { position: inside, button: .Left }), mut app).handled
+    assert window.dispatch_mouse(.Down(MouseDownEvent { position: inside, button: .Left }), mut app).handled
+    assert !window.dispatch_mouse(.Up(MouseUpEvent { position: outside, button: .Left }), mut app).handled
+    let key = KeyDownEvent { keystroke: Keystroke.parse("enter")? }
+    assert window.dispatch_key_down(key, mut app) is .Consumed
+    assert window.dispatch_action("activate", mut app).propagation_stopped()
+    assert !window.dispatch_action("unknown", mut app).propagation_stopped()
+    let events = app.get_global<ElementEvents>()?
+    assert events.downs == 2 && events.clicks == 1 && events.actions == 1 && events.keys == 1
+    let _ = window.render(div())?
+    assert !window.dispatch_action("activate", mut app).propagation_stopped()
+    assert window.dispatch_key_down(key, mut app) is .Unmatched
+}
+
+test "styled spacing radius and conditional builders compose without calling false branches" {
+    let root = div().flex().flex_col().gap_2().p_4().px_2().py_1().rounded_lg()
+        .when(true) { move item => item.bg(rgb(0x445566)) }
+        .when(false) { move item => item.rounded_full() }
+        .when_some(.Some(40.0f32)) { move item, move width => item.w(.Px(width)) }
+        .when_some<f32>(.None) { move item, move width => item.w(.Px(width)) }
+    assert root.style.layout.display == .Flex && root.style.layout.flex_direction == .Column
+    assert root.style.layout.gap == size<Length>(.Px(8.0), .Px(8.0))
+    assert root.style.layout.padding.left == .Px(8.0) && root.style.layout.padding.bottom == .Px(4.0)
+    assert root.style.layout.box_size.width == .Px(40.0)
+    assert root.style.corner_radius == px(8.0) && root.style.background == .Some(rgb(0x445566))
+}
+
+test "hover-only child does not intercept its parent's click" {
+    let app = App.new()
+    defer app.close()
+    app.set_global(ElementEvents {})?
+    let window = Window.new(WindowId { value: 0 }, window_options(100.0, 100.0))?
+    let frame = window.render(div().id(ElementId.new("parent")).on_click(element_click)
+        .child(div().size(.Px(30.0), .Px(30.0)).hover { move style => style.bg(rgb(0xFFFFFF)) }))?
+    assert frame.hitboxes.len() == 2
+    let position = point(px(5.0), px(5.0))
+    let _ = window.dispatch_mouse(.Down(MouseDownEvent { position, button: .Left }), mut app)
+    let up = window.dispatch_mouse(.Up(MouseUpEvent { position, button: .Left }), mut app)
+    assert up.handled && up.element == .Some(ElementId.new("parent"))
+    assert app.get_global<ElementEvents>()?.clicks == 1
+}
+
+test "redraw cancels an unnamed press rather than clicking a replacement at the same index" {
+    let app = App.new()
+    defer app.close()
+    app.set_global(ElementEvents {})?
+    let window = Window.new(WindowId { value: 0 }, window_options(100.0, 100.0))?
+    let position = point(px(5.0), px(5.0))
+    let _ = window.render(div().size_full().on_mouse_down(element_down))?
+    let _ = window.dispatch_mouse(.Down(MouseDownEvent { position, button: .Left }), mut app)
+    let _ = window.render(div().size_full().on_click(element_click))?
+    assert !window.dispatch_mouse(.Up(MouseUpEvent { position, button: .Left }), mut app).handled
+    assert app.get_global<ElementEvents>()?.clicks == 0
+}
+
+test "redraw keeps an unnamed press when its tracked focus handle survives" {
+    let app = App.new()
+    defer app.close()
+    app.set_global(ElementEvents {})?
+    let window = Window.new(WindowId { value: 0 }, window_options(100.0, 100.0))?
+    let handle = window.add_focus(.None)?
+    let replacement = window.add_focus(.None)?
+    let position = point(px(5.0), px(5.0))
+    let _ = window.render(div().size_full().track_focus(handle).on_click(element_click))?
+    let _ = window.dispatch_mouse(.Down(MouseDownEvent { position, button: .Left }), mut app)
+    let _ = window.render(div().id(ElementId.new("wrapper")).size_full()
+        .child(div().size_full().track_focus(handle).on_click(element_click)))?
+    assert window.dispatch_mouse(.Up(MouseUpEvent { position, button: .Left }), mut app).handled
+    let _ = window.dispatch_mouse(.Down(MouseDownEvent { position, button: .Left }), mut app)
+    let _ = window.render(div().size_full().track_focus(replacement).on_click(element_click))?
+    assert !window.dispatch_mouse(.Up(MouseUpEvent { position, button: .Left }), mut app).handled
+    assert app.get_global<ElementEvents>()?.clicks == 1
+}

@@ -1,0 +1,126 @@
+namespace bloodui
+
+pub struct StateStyle {
+    priv refinements: Vec<StyleRefinement>
+}
+
+impl Styled for StateStyle {
+    fn refine(move item: Self, move refinement: StyleRefinement) -> Self {
+        item.refinements.push(move refinement)
+        item.clone()
+    }
+}
+
+priv struct Interactivity {
+    priv mouse_down: Option<fn(mut App, MouseDownEvent) -> bool> = .None
+    priv click: Option<fn(mut App, MouseUpEvent) -> bool> = .None
+    priv key_down: Option<fn(mut App, KeyDownEvent) -> bool> = .None
+    priv actions: Vec<ActionListener> = []
+    priv focus: Option<FocusHandle> = .None
+    priv hover_style: Vec<StyleRefinement> = []
+    priv active_style: Vec<StyleRefinement> = []
+    priv focus_style: Vec<StyleRefinement> = []
+}
+
+pub trait InteractiveElement {
+    fn on_click(move item: Self, listener: fn(mut App, MouseUpEvent) -> bool) -> Self
+    fn on_mouse_down(move item: Self, listener: fn(mut App, MouseDownEvent) -> bool) -> Self
+    fn on_key_down(move item: Self, listener: fn(mut App, KeyDownEvent) -> bool) -> Self
+    fn on_action(move item: Self, move name: str, listener: fn(mut App, mut ActionDispatch, FocusId) -> ()) -> Self
+    fn cursor_pointer(move item: Self) -> Self
+    fn hover(move item: Self, f: (move StateStyle) -> StateStyle) -> Self
+}
+
+pub trait StatefulInteractiveElement {
+    fn track_focus(move item: Self, handle: FocusHandle) -> Self
+    fn active(move item: Self, f: (move StateStyle) -> StateStyle) -> Self
+    fn focus(move item: Self, f: (move StateStyle) -> StateStyle) -> Self
+}
+
+priv fn Div.ensure_interactivity(mut item: Div) {
+    if item.interaction.is_empty() { item.interaction.push(Interactivity {}) }
+}
+
+impl InteractiveElement for Div {
+    fn on_click(move item: Self, listener: fn(mut App, MouseUpEvent) -> bool) -> Self {
+        item.ensure_interactivity()
+        item.interaction[0].click = .Some(listener)
+        item
+    }
+
+    fn on_mouse_down(move item: Self, listener: fn(mut App, MouseDownEvent) -> bool) -> Self {
+        item.ensure_interactivity()
+        item.interaction[0].mouse_down = .Some(listener)
+        item
+    }
+
+    fn on_key_down(move item: Self, listener: fn(mut App, KeyDownEvent) -> bool) -> Self {
+        item.ensure_interactivity()
+        item.interaction[0].key_down = .Some(listener)
+        item
+    }
+
+    fn on_action(move item: Self, move name: str, listener: fn(mut App, mut ActionDispatch, FocusId) -> ()) -> Self {
+        item.ensure_interactivity()
+        let interaction = item.interaction.pop() ?? Interactivity {}
+        interaction.actions.push(ActionListener { name, phase: .Bubble, handler: listener })
+        item.interaction.push(move interaction)
+        item.clone()
+    }
+
+    fn cursor_pointer(move item: Self) -> Self {
+        item.style.cursor = .Pointer
+        item
+    }
+
+    fn hover(move item: Self, f: (move StateStyle) -> StateStyle) -> Self {
+        let style = f(StateStyle { refinements: [] })
+        item.ensure_interactivity()
+        item.interaction[0].hover_style = move style.refinements
+        item
+    }
+}
+
+impl StatefulInteractiveElement for Div {
+    fn track_focus(move item: Self, handle: FocusHandle) -> Self {
+        item.ensure_interactivity()
+        item.interaction[0].focus = .Some(handle)
+        item
+    }
+
+    fn active(move item: Self, f: (move StateStyle) -> StateStyle) -> Self {
+        let style = f(StateStyle { refinements: [] })
+        item.ensure_interactivity()
+        item.interaction[0].active_style = move style.refinements
+        item
+    }
+
+    fn focus(move item: Self, f: (move StateStyle) -> StateStyle) -> Self {
+        let style = f(StateStyle { refinements: [] })
+        item.ensure_interactivity()
+        item.interaction[0].focus_style = move style.refinements
+        item
+    }
+}
+
+@derive(Copy)
+priv struct InteractionState {
+    priv pointer: Option<Point<Pixels>> = .None
+    priv pressed: Option<HitboxId> = .None
+    priv focused: Option<FocusId> = .None
+}
+
+priv fn apply_state_styles(
+    mut style: Style, interaction: Interactivity, state: InteractionState,
+    id: HitboxId, bounds: Option<Bounds<Pixels>>
+) {
+    if state.pointer is .Some(pointer) && bounds is .Some(visible) && visible.contains(pointer) {
+        for refinement in interaction.hover_style { style.refine(refinement.clone()) }
+    }
+    if state.pressed is .Some(pressed) && pressed == id {
+        for refinement in interaction.active_style { style.refine(refinement.clone()) }
+    }
+    if interaction.focus is .Some(handle) && state.focused == .Some(handle.id) {
+        for refinement in interaction.focus_style { style.refine(refinement.clone()) }
+    }
+}

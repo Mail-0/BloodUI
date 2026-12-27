@@ -110,6 +110,10 @@ priv fn dispatch_at(map: FocusMap, id: FocusId, phase: DispatchPhase, mut event:
 }
 
 pub fn FocusMap.dispatch_action(map: FocusMap, move name: str, mut app: App) -> ActionDispatch {
+    dispatch_focused_action(map, move name, [], mut app)
+}
+
+priv fn dispatch_focused_action(map: FocusMap, move name: str, hitboxes: Vec<Hitbox>, mut app: App) -> ActionDispatch {
     let event = ActionDispatch { action: name, target: map.active }
     let path = map.path()
     for id in path {
@@ -119,6 +123,18 @@ pub fn FocusMap.dispatch_action(map: FocusMap, move name: str, mut app: App) -> 
     let i = path.len()
     while i > 0 {
         i -= 1
+        for hitbox in hitboxes {
+            if hitbox.interaction.get_view(0) is .Some(interaction) &&
+                interaction.focus is .Some(handle) && handle.id == path[i] {
+                for listener in interaction.actions {
+                    if listener.name == event.action {
+                        let handler = listener.handler
+                        handler(mut app, mut event, handle.id)
+                        if event.propagation_stopped() { return event }
+                    }
+                }
+            }
+        }
         dispatch_at(map, path[i], .Bubble, mut event, mut app)
         if event.propagation_stopped() { return event }
     }

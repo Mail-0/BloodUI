@@ -14,6 +14,8 @@ pub struct Hitbox {
     pub element_id: Option<ElementId>
     pub bounds: Bounds<Pixels>
     pub cursor: CursorStyle
+    priv interaction: Vec<Interactivity> = []
+    priv layout_id: Option<LayoutId> = .None
 }
 
 pub enum PaintCommand {
@@ -31,7 +33,7 @@ pub enum PaintCommand {
     PopClip
 }
 
-pub enum AnyElement { Div(Div), Text(TextElement), StyledText(StyledTextElement), Canvas(Canvas), Img(Img), Svg(Svg), Anchored(Anchored), Cached(CachedElement) }
+pub enum AnyElement { Div(Div), Text(TextElement), StyledText(StyledTextElement), Canvas(Canvas), Img(Img), Svg(Svg), Anchored(Anchored), Cached(CachedElement), View(AnyView), Deferred(Deferred) }
 
 pub trait IntoElement {
     fn into_element(move item: Self) -> AnyElement
@@ -67,6 +69,8 @@ impl Styled for AnyElement {
             .Svg(svg) => .Svg(svg.refine(move refinement))
             .Anchored(anchored) => .Anchored(anchored.refine(move refinement))
             .Cached(cached_el) => .Cached(cached_el.refine(move refinement))
+            .View(view) => .Div(div().refine(move refinement).child(view))
+            .Deferred(overlay) => .Deferred(overlay.refine(move refinement))
         }
     }
 }
@@ -238,10 +242,19 @@ pub struct ElementLayout {
     priv extra: Option<ExtraPaint> = .None
     priv anchor: Option<AnchorPlacement> = .None
     priv cache_info: Vec<CacheLayoutInfo> = []
+    priv interaction: Vec<Interactivity> = []
+    priv priority: Option<i64> = .None
 }
 
 priv fn request_element(move element: AnyElement, mut tree: LayoutTree, mut system: TextSystem, cache: ViewCache) -> ElementLayout fails { LayoutError } {
     match move element {
+        .View(_) => { fail .ViewRequiresApp }
+        .Deferred(overlay) => {
+            let child = overlay.child.pop() ?? .Div(div())
+            let requested = request_element(move child, mut tree, mut system, cache)?
+            requested.priority = .Some(overlay.priority)
+            requested
+        }
         .Div(div) => request_div(move div, mut tree, mut system, cache)?
         .Text(text) => {
             let TextElement { content, element_id, style, font, font_size, underline } = move text
@@ -271,6 +284,9 @@ priv fn request_element(move element: AnyElement, mut tree: LayoutTree, mut syst
             requested
         }
         .Cached(cached_el) => {
+            if has_live_cached_child(cached_el) {
+                return request_element(live_cached_child(move cached_el), mut tree, mut system, cache)?
+            }
             let CachedElement { key, version, style, has_outer_style, child } = move cached_el
             if view_cache_lookup_prev(cache, key, version) is .Some(entry) {
                 let leaf_layout = if has_outer_style { style.layout.clone() } else { entry.layout_style.clone() }
@@ -318,11 +334,11 @@ priv struct PaintNode {
     priv cache_paint: Vec<CachePaintAction> = []
 }
 
-@derive(Copy)
 priv struct PaintPlacement {
     priv clip: Bounds<Pixels>
     priv viewport: Bounds<Pixels>
     priv translation: Point<Pixels>
+    priv input: InteractionState = InteractionState {}
 }
 
 pub struct Prepaint {
@@ -331,6 +347,16 @@ pub struct Prepaint {
     pub hitboxes: Vec<Hitbox>
     priv root: Option<PaintNode>
     priv atlas: SpriteAtlas
+    priv overlays: Vec<PaintNode> = []
+}
+
+priv struct DeferredLayout {
+    priv priority: i64
+    priv sequence: u64
+    priv element: ElementLayout
+    priv placement: PaintPlacement
+    priv color: Rgba
+    priv opacity: f32
 }
 
 pub struct PaintFrame {
@@ -357,6 +383,11 @@ priv fn pixel_edges(edges: Edges<f32>) -> Edges<Pixels> {
     Edges { top: px(edges.top), right: px(edges.right), bottom: px(edges.bottom), left: px(edges.left) }
 }
 
+priv fn state_border(style: Style, base: Edges<f32>, bounds: Bounds<Pixels>, tree: LayoutTree) -> Edges<f32> {
+    if style.layout.rare.is_empty() { return base }
+    resolved_edges(style.layout.rare[0].border, .Some(bounds.size().width.value), tree.rem_size)
+}
+
 priv fn materialize_text(move shaped: Option<ElementText>, system: TextSystem) -> Option<ElementText> {
     if move shaped is .Some(item) {
         match move item {
@@ -373,11 +404,17 @@ priv fn materialize_text(move shaped: Option<ElementText>, system: TextSystem) -
 
 priv fn prepare_node(
     move element: ElementLayout, tree: LayoutTree, placement: PaintPlacement, inherited_color: Rgba,
-    inherited_opacity: f32, mut hitboxes: Vec<Hitbox>, mut system: TextSystem, materialize: bool
+    inherited_opacity: f32, mut hitboxes: Vec<Hitbox>, mut system: TextSystem, materialize: bool,
+    mut overlays: Vec<DeferredLayout>
 ) -> Option<PaintNode> fails { ElementError, LayoutError } {
     if element.style.layout.display == .None { return .None }
+    if element.priority is .Some(priority) {
+        element.priority = .None
+        enqueue_deferred_layout(mut overlays, priority, move element, placement, inherited_color, inherited_opacity)
+        return .None
+    }
     let .Some(layout_bounds) = tree.bounds(element.layout_id) else { fail .NotLaidOut }
-    let ElementLayout { layout_id, element_id, style, shaped_text, children, extra, anchor, cache_info } = move element
+    let ElementLayout { layout_id, element_id, style, shaped_text, children, extra, anchor, cache_info, interaction } = move element
     let origin = layout_bounds.origin()
     let extent = layout_bounds.size()
     let translation = placement.translation
@@ -419,15 +456,16 @@ priv fn prepare_node(
                     let recorded_layout = sub_req.style.layout.clone()
                     let _ = sub_tree.compute_layout(sub_req.layout_id, size<AvailableSpace>(.Definite(extent.width.value), .Definite(extent.height.value)))?
                     sub_req.cache_info = [.Miss { key, version, layout_style: recorded_layout }]
-                    let sub_placement = PaintPlacement { clip, viewport: placement.viewport, translation: bounds.origin() }
-                    return prepare_node(move sub_req, sub_tree, sub_placement, inherited_color, inherited_opacity, mut hitboxes, mut system, materialize)?
+                    let sub_placement = PaintPlacement { clip, viewport: placement.viewport, translation: bounds.origin(), input: placement.input }
+                    let local_overlays: Vec<DeferredLayout> = []
+                    return prepare_node(move sub_req, sub_tree, sub_placement, inherited_color, inherited_opacity, mut hitboxes, mut system, materialize, mut local_overlays)?
                 }
                 return .None
             }
             .Miss { key, version, layout_style } => {
                 let start_hb = hitboxes.len()
-                let rebuilt = ElementLayout { layout_id, element_id, style, shaped_text, children, extra, anchor }
-                let maybe_node = prepare_node(move rebuilt, tree, placement, inherited_color, inherited_opacity, mut hitboxes, mut system, materialize)?
+                let rebuilt = ElementLayout { layout_id, element_id, style, shaped_text, children, extra, anchor, interaction }
+                let maybe_node = prepare_node(move rebuilt, tree, placement, inherited_color, inherited_opacity, mut hitboxes, mut system, materialize, mut overlays)?
                 if move maybe_node is .Some(node) {
                     let captured_hb = slice_hitboxes(hitboxes, start_hb)
                     let culled = !bounds.intersects(clip)
@@ -444,25 +482,45 @@ priv fn prepare_node(
             }
         }
     }
-    if element_id.is_some() || style.cursor != .Default {
-        if intersect_bounds(bounds, clip) is .Some(hit_bounds) {
+    let visible_bounds = intersect_bounds(bounds, clip)
+    let hitbox_id = HitboxId { value: hitboxes.len() }
+    let state_style = Style {}
+    if !interaction.is_empty() {
+        state_style = Style {
+            background: style.background, border_color: style.border_color, text_color: style.text_color,
+            corner_radius: style.corner_radius, opacity: style.opacity, cursor: style.cursor
+        }
+        state_style.layout.overflow = style.layout.overflow
+        apply_state_styles(mut state_style, interaction[0], placement.input, hitbox_id, visible_bounds)
+        style.background = state_style.background
+        style.border_color = state_style.border_color
+        style.text_color = state_style.text_color
+        style.corner_radius = state_style.corner_radius
+        style.opacity = state_style.opacity
+        style.cursor = state_style.cursor
+        style.layout.overflow = state_style.layout.overflow
+        for shadow in state_style.shadows { style.shadows.push(shadow) }
+    }
+    if element_id.is_some() || style.cursor != .Default || !interaction.is_empty() {
+        if visible_bounds is .Some(hit_bounds) {
             hitboxes.push(Hitbox {
                 id: HitboxId { value: hitboxes.len() },
                 element_id: move element_id,
                 bounds: hit_bounds,
-                cursor: style.cursor
+                cursor: style.cursor,
+                interaction: move interaction
             })
         }
     }
     let text_color = style.text_color ?? inherited_color
     let opacity = style.opacity * inherited_opacity
-    let border = pixel_edges(layout_border(tree, layout_id))
+    let border = pixel_edges(state_border(state_style, layout_border(tree, layout_id), bounds, tree))
     let prepared: Vec<PaintNode> = []
     let child_clip: Option<Bounds<Pixels>> = if style.layout.overflow == .Visible { .Some(clip) } else { intersect_bounds(clip, bounds.inset_edges(border)) }
     if child_clip is .Some(next_clip) {
         for child in move children {
-            let child_placement = PaintPlacement { clip: next_clip, viewport: placement.viewport, translation }
-            let maybe_child = prepare_node(move child, tree, child_placement, text_color, opacity, mut hitboxes, mut system, materialize)?
+            let child_placement = PaintPlacement { clip: next_clip, viewport: placement.viewport, translation, input: placement.input }
+            let maybe_child = prepare_node(move child, tree, child_placement, text_color, opacity, mut hitboxes, mut system, materialize, mut overlays)?
             if move maybe_child is .Some(node) { prepared.push(move node) }
         }
     }
@@ -471,16 +529,35 @@ priv fn prepare_node(
     .Some(PaintNode { bounds, border, clip: paint_clip, style, shaped_text: move out_text, text_color, opacity, children: prepared, extra })
 }
 
+priv fn enqueue_deferred_layout(
+    mut overlays: Vec<DeferredLayout>, priority: i64, move element: ElementLayout,
+    placement: PaintPlacement, color: Rgba, opacity: f32
+) {
+    let sequence: u64 = 0
+    for entry in overlays { sequence = std.num.max(sequence, entry.sequence + 1) }
+    let overlay_placement = PaintPlacement { clip: placement.viewport, viewport: placement.viewport, translation: placement.translation, input: placement.input }
+    overlays.push(DeferredLayout { priority, sequence, element: move element, placement: overlay_placement, color, opacity })
+}
+
 pub fn ElementLayout.prepaint(move element: ElementLayout, tree: LayoutTree, window: Window) -> Prepaint fails { ElementError } {
     let viewport = Bounds.new(point(px(0.0), px(0.0)), window.viewport_size())
     let hitboxes: Vec<Hitbox> = []
-    let placement = PaintPlacement { clip: viewport, viewport, translation: point(px(0.0), px(0.0)) }
+    let placement = PaintPlacement { clip: viewport, viewport, translation: point(px(0.0), px(0.0)), input: interaction_state(window) }
     let system = window.ui.text_system.clone()
-    let root = prepare_node(move element, tree, placement, rgb(0x000000), 1.0, mut hitboxes, mut system, true) catch {
-        ElementError.NotLaidOut => fail .NotLaidOut
-        LayoutError.MissingNode | LayoutError.InvalidChild | LayoutError.Cycle | LayoutError.DuplicateChild | LayoutError.AlreadyParented => fail .NotLaidOut
+    let pending: Vec<DeferredLayout> = []
+    let root = prepare_node(move element, tree, placement, rgb(0x000000), 1.0, mut hitboxes, mut system, true, mut pending) catch {
+        _ => fail .NotLaidOut
     }
-    Prepaint { window_id: window.id(), viewport, hitboxes, root, atlas: window.sprite_atlas.clone() }
+    let overlays: Vec<PaintNode> = []
+    while !pending.is_empty() {
+        pending.sort_by { a, b => if a.priority != b.priority { b.priority.cmp(a.priority) } else { b.sequence.cmp(a.sequence) } }
+        let entry = pending.pop() ?? { fail .NotLaidOut }
+        let node = prepare_node(move entry.element, tree, entry.placement, entry.color, entry.opacity, mut hitboxes, mut system, true, mut pending) catch {
+            _ => fail .NotLaidOut
+        }
+        if move node is .Some(painted) { overlays.push(move painted) }
+    }
+    Prepaint { window_id: window.id(), viewport, hitboxes, root, atlas: window.sprite_atlas.clone(), overlays }
 }
 
 priv fn paint_shaped_line(line: ShapedLine, origin: Point<Pixels>, y: f32, color: Rgba, opacity: f32, mut scene: Scene) -> f32 {
@@ -832,11 +909,12 @@ pub fn Prepaint.paint_into(move prepared: Prepaint, mut scene: Scene) -> PaintFr
 }
 
 priv fn paint_with_deferred(move prepared: Prepaint, mut scene: Scene, mut deferred: DeferredQueue, mut cache: ViewCache, system: TextSystem) -> PaintFrame {
-    let Prepaint { window_id, viewport, hitboxes, root, atlas } = move prepared
+    let Prepaint { window_id, viewport, hitboxes, root, atlas, overlays } = move prepared
     let commands: Vec<PaintCommand> = []
     scene.clear()
     scene.push_content_mask(viewport)
     if move root is .Some(root) { paint_node(move root, mut commands, mut scene, atlas, mut cache, system) }
+    for overlay in move overlays { paint_node(move overlay, mut commands, mut scene, atlas, mut cache, system) }
     deferred.flush(mut scene)
     let _ = scene.pop_content_mask()
     PaintFrame { window_id, viewport, hitboxes, commands, batches: scene.finish() }
@@ -866,6 +944,17 @@ priv struct RareArenaNode {
     priv cache_info: Vec<CacheLayoutInfo> = []
     priv hl_start: u32 = 0
     priv hl_len: u32 = 0
+    priv interaction: Vec<Interactivity> = []
+    priv priority: Option<i64> = .None
+}
+
+priv struct DeferredArenaNode {
+    priv priority: i64
+    priv sequence: u64
+    priv id: LayoutId
+    priv placement: PaintPlacement
+    priv color: Rgba
+    priv opacity: f32
 }
 
 priv struct RenderArena {
@@ -873,6 +962,10 @@ priv struct RenderArena {
     priv texts: Vec<ElementText>
     priv rare: Vec<RareArenaNode>
     priv highlights: Vec<TextHighlight>
+    priv overlays: Vec<DeferredArenaNode> = []
+    priv overlay_sequence: u64 = 0
+    priv painting_overlay: Option<LayoutId> = .None
+    priv pressed_hitbox: Option<Hitbox> = .None
 }
 
 priv fn RenderArena.new() -> RenderArena {
@@ -884,6 +977,10 @@ priv fn RenderArena.clear(mut arena: RenderArena) {
     arena.texts.clear()
     arena.rare.clear()
     arena.highlights.clear()
+    arena.overlays.clear()
+    arena.overlay_sequence = 0
+    arena.painting_overlay = .None
+    arena.pressed_hitbox = .None
 }
 
 priv fn push_styled_text_arena_node(
@@ -923,15 +1020,23 @@ priv fn push_arena_node(
     })
 }
 
-priv fn set_arena_anchor(mut arena: RenderArena, node_idx: u64, placement: AnchorPlacement) {
+priv fn ensure_arena_rare(mut arena: RenderArena, node_idx: u64) -> u64 {
     let rare_idx = arena.nodes[node_idx].rare_idx
-    if rare_idx != ARENA_NONE {
-        arena.rare[rare_idx.to_u64()].anchor = .Some(placement)
-    } else {
-        let idx = arena.rare.len().to_u32()
-        arena.rare.push(RareArenaNode { anchor: .Some(placement) })
-        arena.nodes[node_idx].rare_idx = idx
-    }
+    if rare_idx != ARENA_NONE { return rare_idx.to_u64() }
+    let idx = arena.rare.len()
+    arena.rare.push(RareArenaNode {})
+    arena.nodes[node_idx].rare_idx = idx.to_u32()
+    idx
+}
+
+priv fn set_arena_anchor(mut arena: RenderArena, node_idx: u64, placement: AnchorPlacement) {
+    let rare = ensure_arena_rare(mut arena, node_idx)
+    arena.rare[rare].anchor = .Some(placement)
+}
+
+priv fn set_arena_priority(mut arena: RenderArena, id: LayoutId, priority: i64) {
+    let rare = ensure_arena_rare(mut arena, id.value)
+    arena.rare[rare].priority = .Some(priority)
 }
 
 priv fn set_arena_cache_info(mut arena: RenderArena, node_idx: u64, move info: CacheLayoutInfo) {
@@ -949,7 +1054,7 @@ priv fn request_div_arena(
     move div: Div, mut tree: LayoutTree, mut arena: RenderArena, mut scratch: Vec<LayoutId>,
     mut system: TextSystem, cache: ViewCache
 ) -> LayoutId fails { LayoutError } {
-    let Div { element_id, style, contents, .. } = move div
+    let Div { element_id, style, contents, interaction, .. } = move div
     let Style { layout, background, text_color, border_color, corner_radius, shadows, opacity, cursor } = move style
     let display = layout.display
     let overflow = layout.overflow
@@ -962,6 +1067,10 @@ priv fn request_div_arena(
     let layout_id = layout_add_node_trusted(mut tree, move layout, scratch, base, count)
     scratch.truncate(base)
     push_arena_node(mut arena, display, overflow, cursor, background, text_color, border_color, corner_radius, opacity, ARENA_NONE, ARENA_NONE, move element_id, move shadows, .None, .None, [])
+    if !interaction.is_empty() {
+        let rare = ensure_arena_rare(mut arena, layout_id.value)
+        arena.rare[rare].interaction = move interaction
+    }
     layout_id
 }
 
@@ -970,6 +1079,13 @@ priv fn request_into_arena(
     mut system: TextSystem, cache: ViewCache
 ) -> LayoutId fails { LayoutError } {
     match move element {
+        .View(_) => { fail .ViewRequiresApp }
+        .Deferred(overlay) => {
+            let child = overlay.child.pop() ?? .Div(div())
+            let id = request_into_arena(move child, mut tree, mut arena, mut scratch, mut system, cache)?
+            set_arena_priority(mut arena, id, overlay.priority)
+            id
+        }
         .Div(div) => request_div_arena(move div, mut tree, mut arena, mut scratch, mut system, cache)?
         .Text(text) => {
             let TextElement { content, element_id, style, font, font_size, underline } = move text
@@ -1052,6 +1168,9 @@ priv fn request_into_arena(
             layout_id
         }
         .Cached(cached_el) => {
+            if has_live_cached_child(cached_el) {
+                return request_into_arena(live_cached_child(move cached_el), mut tree, mut arena, mut scratch, mut system, cache)?
+            }
             let CachedElement { key, version, style, has_outer_style, child } = move cached_el
             if view_cache_lookup_prev(cache, key, version) is .Some(entry) {
                 let Style { layout, background, text_color, border_color, corner_radius, shadows, opacity, cursor } = move style
@@ -1099,6 +1218,12 @@ priv fn render_arena_node(
     let bounds = Bounds.new(point(px(origin.x.value + translation.x.value), px(origin.y.value + translation.y.value)), extent)
     let rare_idx = node.rare_idx
     if rare_idx != ARENA_NONE {
+        if arena.rare[rare_idx.to_u64()].priority.is_some() && arena.painting_overlay != .Some(id) {
+            if arena.painting_overlay.is_none() {
+                collect_arena_overlays(id, tree, mut arena, placement, inherited_color, inherited_opacity)?
+            }
+            return
+        }
         if arena.rare[rare_idx.to_u64()].anchor is .Some(anchor_at) {
             bounds = anchor_bounds(anchor_at, extent, placement.viewport)
             let anchored_origin = bounds.origin()
@@ -1136,8 +1261,9 @@ priv fn render_arena_node(
                     let recorded_layout = layout_node_style(sub_tree, sub_root)
                     let _ = sub_tree.compute_layout(sub_root, size<AvailableSpace>(.Definite(extent.width.value), .Definite(extent.height.value)))?
                     set_arena_cache_info(mut sub_arena, sub_root.value, .Miss { key, version, layout_style: move recorded_layout })
-                    let sub_placement = PaintPlacement { clip, viewport: placement.viewport, translation: bounds.origin() }
+                    let sub_placement = PaintPlacement { clip, viewport: placement.viewport, translation: bounds.origin(), input: placement.input }
                     render_arena_node(sub_root, sub_tree, mut sub_arena, sub_placement, inherited_color, inherited_opacity, mut hitboxes, mut commands, mut scene, atlas, mut cache, mut system)?
+                    render_arena_overlays(sub_tree, mut sub_arena, mut hitboxes, mut commands, mut scene, atlas, mut cache, mut system)?
                 }
                 return
             }
@@ -1168,28 +1294,57 @@ priv fn render_arena_node(
         }
     }
     let intersects_clip = bounds.intersects(clip)
-    let has_shadows = rare_idx != ARENA_NONE && !arena.rare[rare_idx.to_u64()].shadows.is_empty()
+    let interaction = if rare_idx != ARENA_NONE { arena.rare[rare_idx.to_u64()].interaction.clone() } else { [] }
+    let hitbox_id = HitboxId { value: hitboxes.len() }
+    let state_shadows: Vec<BoxShadow> = []
+    let border = layout_border(tree, id)
+    if !interaction.is_empty() {
+        let computed = Style {
+            background: node.background, border_color: node.border_color, text_color: node.text_color,
+            corner_radius: node.corner_radius, opacity: node.opacity, cursor: node.cursor
+        }
+        computed.layout.overflow = node.overflow
+        let input = if arena.painting_overlay.is_some() {
+            overlay_input(arena, id, rare_idx, interaction[0], placement.input, hitbox_id)
+        } else { placement.input }
+        apply_state_styles(mut computed, interaction[0], input, hitbox_id, intersect_bounds(bounds, clip))
+        node.background = computed.background
+        node.border_color = computed.border_color
+        node.text_color = computed.text_color
+        node.corner_radius = computed.corner_radius
+        node.opacity = computed.opacity
+        node.cursor = computed.cursor
+        node.overflow = computed.layout.overflow
+        border = state_border(computed, border, bounds, tree)
+        state_shadows = move computed.shadows
+    }
+    let has_shadows = !state_shadows.is_empty() || (rare_idx != ARENA_NONE && !arena.rare[rare_idx.to_u64()].shadows.is_empty())
     if !intersects_clip && node.overflow != .Visible && !has_shadows { return }
     let has_elem_id = rare_idx != ARENA_NONE && arena.rare[rare_idx.to_u64()].element_id.is_some()
-    if intersects_clip && (has_elem_id || node.cursor != .Default) {
+    if intersects_clip && (has_elem_id || node.cursor != .Default || !interaction.is_empty()) {
         if intersect_bounds(bounds, clip) is .Some(hit_bounds) {
             let elem_id: Option<ElementId> = if has_elem_id { arena.rare[rare_idx.to_u64()].element_id.clone() } else { .None }
             hitboxes.push(Hitbox {
                 id: HitboxId { value: hitboxes.len() },
                 element_id: move elem_id,
                 bounds: hit_bounds,
-                cursor: node.cursor
+                cursor: node.cursor,
+                interaction: move interaction,
+                layout_id: .Some(id)
             })
         }
     }
     let text_color = node.text_color ?? inherited_color
     let opacity = node.opacity * inherited_opacity
-    let border = pixel_edges(layout_border(tree, id))
+    let border = pixel_edges(border)
     let child_clip: Option<Bounds<Pixels>> = if node.overflow == .Visible { .Some(clip) } else { intersect_bounds(clip, bounds.inset_edges(border)) }
     let paint_clip: Option<Bounds<Pixels>> = if node.overflow == .Visible { .None } else { child_clip }
 
     if has_shadows {
-        for shadow in arena.rare[rare_idx.to_u64()].shadows {
+        let shadows = arena.rare[rare_idx.to_u64()].shadows
+        let shadow_count = shadows.len()
+        for i in 0..shadow_count + state_shadows.len() {
+            let shadow = if i < shadow_count { shadows[i] } else { state_shadows[i - shadow_count] }
             commands.push(.Shadow { bounds, shadow, radius: node.corner_radius, opacity })
             let sorigin = bounds.origin()
             let sextent = bounds.size()
@@ -1245,7 +1400,7 @@ priv fn render_arena_node(
         }
     }
     if child_clip is .Some(next_clip) {
-        let child_placement = PaintPlacement { clip: next_clip, viewport: placement.viewport, translation }
+        let child_placement = PaintPlacement { clip: next_clip, viewport: placement.viewport, translation, input: placement.input }
         let child_cursor = tree.nodes[id.value].first_child
         while child_cursor != LAYOUT_NONE {
             let child_id = LayoutId { value: child_cursor.to_u64() }
@@ -1264,6 +1419,7 @@ pub struct Ui {
     priv arena: RenderArena
     priv text_system: TextSystem
     priv view_cache: ViewCache
+    priv unresolved_view: bool = false
 }
 
 @derive(Copy, Eq)
@@ -1406,7 +1562,7 @@ pub fn Ui.cached_hit(mut ui: Ui, move key: str, version: u64, move style: Style)
 
 impl IntoUi for Div {
     fn into_ui(move item: Self, mut ui: Ui) -> UiNode {
-        let Div { element_id, style, contents, first_child, last_child, child_count } = move item
+        let Div { element_id, style, contents, first_child, last_child, child_count, interaction } = move item
         for child in move contents {
             let cid = child.into_ui(mut ui).value
             if first_child == LAYOUT_NONE {
@@ -1429,6 +1585,10 @@ impl IntoUi for Div {
         } else {
             push_arena_node(mut ui.arena, display, overflow, cursor, background, text_color, border_color, corner_radius, opacity, ARENA_NONE, ARENA_NONE, move element_id, move shadows, .None, .None, [])
         }
+        if !interaction.is_empty() {
+            let rare = ensure_arena_rare(mut ui.arena, layout_id.value)
+            ui.arena.rare[rare].interaction = move interaction
+        }
         UiNode { value: layout_id.value.to_u32() }
     }
 }
@@ -1443,7 +1603,15 @@ impl IntoUi for AnyElement {
             .Img(image) => image.into_ui(mut ui)
             .Svg(svg) => svg.into_ui(mut ui)
             .Anchored(anchored) => anchored.into_ui(mut ui)
+            .Deferred(overlay) => overlay.into_ui(mut ui)
+            .View(_) => {
+                ui.unresolved_view = true
+                div().into_ui(mut ui)
+            }
             .Cached(cached_el) => {
+                if has_live_cached_child(cached_el) {
+                    return live_cached_child(move cached_el).into_ui(mut ui)
+                }
                 let CachedElement { key, version, style, has_outer_style, child } = move cached_el
                 if view_cache_take_prev(mut ui.view_cache, key, version) is .Some(entry) {
                     let outer_style = if has_outer_style { style } else { Style { layout: entry.layout_style.clone() } }
@@ -1572,16 +1740,109 @@ impl IntoUi for Anchored {
     }
 }
 
+impl IntoUi for Deferred {
+    fn into_ui(move item: Self, mut ui: Ui) -> UiNode {
+        let child = item.child.pop() ?? .Div(div())
+        let root = child.into_ui(mut ui)
+        set_arena_priority(mut ui.arena, LayoutId { value: root.value.to_u64() }, item.priority)
+        root
+    }
+}
+
+priv fn overlay_input(
+    arena: RenderArena, id: LayoutId, rare: u32, interaction: Interactivity,
+    input: InteractionState, hitbox_id: HitboxId
+) -> InteractionState {
+    let active = false
+    if arena.pressed_hitbox is .Some(pressed) {
+        let element = arena.rare[rare.to_u64()].element_id
+        if pressed.element_id.is_some() {
+            active = pressed.element_id == element
+        } else if element.is_none() {
+            let focus = hitbox_focus(pressed)
+            active = if focus.is_some() { focus == interaction.focus } else { pressed.layout_id == .Some(id) }
+        }
+    }
+    InteractionState { pointer: input.pointer, focused: input.focused, pressed: if active { .Some(hitbox_id) } else { .None } }
+}
+
+priv fn collect_arena_overlays(
+    id: LayoutId, tree: LayoutTree, mut arena: RenderArena, placement: PaintPlacement,
+    inherited_color: Rgba, inherited_opacity: f32
+) -> () fails { ElementError } {
+    let node = arena.nodes[id.value]
+    if node.display == .None { return }
+    let .Some(layout_bounds) = tree.bounds(id) else { fail .NotLaidOut }
+    let origin = layout_bounds.origin()
+    let translation = placement.translation
+    let clip = placement.clip
+    let bounds = Bounds.new(point(px(origin.x.value + translation.x.value), px(origin.y.value + translation.y.value)), layout_bounds.size())
+    let rare = node.rare_idx
+    if rare != ARENA_NONE {
+        if arena.rare[rare.to_u64()].priority is .Some(priority) {
+            clip = placement.viewport
+            let overlay_placement = PaintPlacement { clip: placement.viewport, viewport: placement.viewport, translation, input: placement.input }
+            let sequence = arena.overlay_sequence
+            arena.overlay_sequence += 1
+            arena.overlays.push(DeferredArenaNode { priority, sequence, id, placement: overlay_placement, color: inherited_color, opacity: inherited_opacity })
+        }
+        if arena.rare[rare.to_u64()].anchor is .Some(anchor) {
+            bounds = anchor_bounds(anchor, layout_bounds.size(), placement.viewport)
+            let anchored_origin = bounds.origin()
+            translation = point(px(anchored_origin.x.value - origin.x.value), px(anchored_origin.y.value - origin.y.value))
+        }
+    }
+    let style = Style { text_color: node.text_color, opacity: node.opacity }
+    style.layout.overflow = node.overflow
+    let border = layout_border(tree, id)
+    if rare != ARENA_NONE && arena.rare[rare.to_u64()].interaction.get_view(0) is .Some(interaction) {
+        let hitbox_id = HitboxId { value: 0 }
+        let input = overlay_input(arena, id, rare, interaction, placement.input, hitbox_id)
+        apply_state_styles(mut style, interaction, input, hitbox_id, intersect_bounds(bounds, clip))
+        border = state_border(style, border, bounds, tree)
+    }
+    let child_clip = if style.layout.overflow == .Visible { clip } else {
+        intersect_bounds(clip, bounds.inset_edges(pixel_edges(border))) ?? Bounds.new(bounds.origin(), size(px(0.0), px(0.0)))
+    }
+    let child_placement = PaintPlacement { clip: child_clip, viewport: placement.viewport, translation, input: placement.input }
+    let color = style.text_color ?? inherited_color
+    let opacity = style.opacity * inherited_opacity
+    let child = tree.nodes[id.value].first_child
+    while child != LAYOUT_NONE {
+        collect_arena_overlays(LayoutId { value: child.to_u64() }, tree, mut arena, child_placement, color, opacity)?
+        child = tree.nodes[child.to_u64()].next_sibling
+    }
+}
+
+priv fn render_arena_overlays(
+    tree: LayoutTree, mut arena: RenderArena, mut hitboxes: Vec<Hitbox>, mut commands: Vec<PaintCommand>,
+    mut scene: Scene, atlas: SpriteAtlas, mut cache: ViewCache, mut system: TextSystem
+) -> () fails { ElementError, LayoutError } {
+    arena.overlays.sort_by { a, b => if a.priority != b.priority { b.priority.cmp(a.priority) } else { b.sequence.cmp(a.sequence) } }
+    while !arena.overlays.is_empty() {
+        let entry = arena.overlays.pop() ?? { fail .NotLaidOut }
+        arena.painting_overlay = .Some(entry.id)
+        render_arena_node(entry.id, tree, mut arena, entry.placement, entry.color, entry.opacity,
+            mut hitboxes, mut commands, mut scene, atlas, mut cache, mut system)?
+    }
+    arena.painting_overlay = .None
+}
+
 priv fn finish_render_arena(mut window: Window, root_id: LayoutId) -> PaintFrame fails { LayoutError, ElementError } {
     let viewport = window.viewport_size()
     let _ = window.ui.tree.compute_layout(root_id, size<AvailableSpace>(.Definite(viewport.width.value), .Definite(viewport.height.value)))?
     let viewport_bounds = Bounds.new(point(px(0.0), px(0.0)), viewport)
     let hitboxes: Vec<Hitbox> = []
     let commands: Vec<PaintCommand> = []
-    let placement = PaintPlacement { clip: viewport_bounds, viewport: viewport_bounds, translation: point(px(0.0), px(0.0)) }
+    let placement = PaintPlacement { clip: viewport_bounds, viewport: viewport_bounds, translation: point(px(0.0), px(0.0)), input: interaction_state(window) }
+    if window.pressed is .Some(pressed) {
+        window.ui.arena.pressed_hitbox = window.hitboxes.get_cloned(pressed.value)
+    }
     window.scene.clear()
     window.scene.push_content_mask(viewport_bounds)
     render_arena_node(root_id, window.ui.tree, mut window.ui.arena, placement, rgb(0x000000), 1.0, mut hitboxes, mut commands, mut window.scene, window.sprite_atlas, mut window.ui.view_cache, mut window.ui.text_system)?
+    render_arena_overlays(window.ui.tree, mut window.ui.arena, mut hitboxes, mut commands,
+        mut window.scene, window.sprite_atlas, mut window.ui.view_cache, mut window.ui.text_system)?
     window.deferred.flush(mut window.scene)
     let _ = window.scene.pop_content_mask()
     let frame = PaintFrame { window_id: window.id(), viewport: viewport_bounds, hitboxes, commands, batches: window.scene.finish() }
@@ -1595,9 +1856,11 @@ priv fn finish_render_arena(mut window: Window, root_id: LayoutId) -> PaintFrame
 pub fn Window.begin_ui(mut window: Window) {
     window.ui.tree.clear()
     window.ui.arena.clear()
+    window.ui.unresolved_view = false
 }
 
 pub fn Window.finish_ui(mut window: Window, root: UiNode) -> PaintFrame fails { LayoutError, ElementError } {
+    if window.ui.unresolved_view { fail .ViewRequiresApp }
     finish_render_arena(mut window, LayoutId { value: root.value.to_u64() })?
 }
 

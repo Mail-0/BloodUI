@@ -33,6 +33,12 @@ Entities live until `App.release` or app shutdown; copying a handle does not ext
 Use `Subscription.unsubscribe` to stop listening or `Subscription.detach` to listen until the entity is released.
 Stored callbacks must be noncapturing on Blood 0.0.23.
 
+Use `Render` for mutable entity-backed views and `RenderOnce` for consuming components. Wrap a `RenderOnce` value in `component(value)` to pass it to `child` or `Window.render`. An entity that implements `Render` can be placed directly in a child tree; render that tree with `Window.render_with_app`, or render a type-erased `AnyView` with `Window.render_view`.
+
+A div can register input handlers on its rendered hitbox. Call `track_focus(handle)` to give it focus on a left press and route key and action handlers through the current focus path. State styles are applied during paint, in hover, active, then focus order; use normal styles for layout changes.
+
+Use `list(state, render_item)` to render variable-height rows from `ListState`. For popovers, place `anchored().position(point).anchor(corner).child(content)` inside `deferred(...).with_priority(priority)` to clamp to the viewport and paint above the normal tree. Higher priorities paint later, with tree order breaking ties.
+
 `LayoutStyle` keeps hot flex/box/padding fields inline and stores rare layout fields (`min_size`, `max_size`, `margin`, `border`, `inset`) in `rare: Vec<RareLayout>` and grid fields in `grid: Vec<GridStyle>`. For high-throughput views, build directly into the window's per-frame `Ui` arena with `Div.push(child, mut ui)`, `Div.push_text(shared, mut ui)` (`SharedString` pre-hashed strings for zero-clone borrowed text shaping), `Window.begin_ui()`, `Window.finish_ui(root)`, or `Window.render_ui(root)`. `LayoutTree` incrementally reuses unchanged and purely translated subtrees across frames and invalidates on style, child, measured-content, font/rem, or viewport changes.
 
 From the package root, run these commands with Blood installed:

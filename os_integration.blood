@@ -65,7 +65,8 @@ pub fn DragDropState.cancel(mut state: DragDropState) {
 pub fn DragDropState.complete(mut state: DragDropState) -> Option<DropResult> {
     let payload = std.mem.take(mut state.payload_key)
     let position = std.mem.take(mut state.position)
-    let target = std.mem.take(mut state.target)
+    let target = move state.target
+    state.target = .None
     let .Some(at) = position else { return .None }
     let .Some(key) = move payload else { return .None }
     let .Some(hitbox) = move target else { return .None }

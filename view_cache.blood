@@ -12,6 +12,38 @@ pub fn cached<E: IntoElement>(move key: str, version: u64, move element: E) -> C
     CachedElement { key, version, style: Style {}, has_outer_style: false, child: [IntoElement.into_element(move element)] }
 }
 
+priv fn contains_live_paint(element: AnyElement) -> bool {
+    match element {
+        .Div(container) => div_contains_live_paint(container)
+        .Anchored(anchor) => div_contains_live_paint(anchor.container)
+        .View(_) | .Deferred(_) => true
+        .Cached(inner) => {
+            for child in inner.child { if contains_live_paint(child) { return true } }
+            false
+        }
+        _ => false
+    }
+}
+
+priv fn div_contains_live_paint(container: Div) -> bool {
+    if !container.interaction.is_empty() { return true }
+    for child in container.contents { if contains_live_paint(child) { return true } }
+    false
+}
+
+priv fn live_cached_child(move item: CachedElement) -> AnyElement {
+    let child = item.child.pop() ?? .Div(div())
+    if item.has_outer_style {
+        return .Div(Div { element_id: .None, style: move item.style, contents: [move child] })
+    }
+    child
+}
+
+priv fn has_live_cached_child(item: CachedElement) -> bool {
+    for child in item.child { if contains_live_paint(child) { return true } }
+    false
+}
+
 pub fn cached_hit(move key: str, version: u64) -> CachedElement {
     CachedElement { key, version, style: Style {}, has_outer_style: true, child: [] }
 }
@@ -86,7 +118,8 @@ pub fn ViewCache.reset_stats(mut cache: ViewCache) {
 }
 
 pub fn ViewCache.finish_frame(mut cache: ViewCache) {
-    cache.previous = std.mem.take(mut cache.current)
+    cache.previous = move cache.current
+    cache.current = Map.new()
 }
 
 priv fn view_cache_lookup_prev(cache: ViewCache, key: str, version: u64) -> Option<CachedSubtree> {
@@ -167,7 +200,8 @@ priv fn replay_hitboxes(cached: Vec<Hitbox>, dx: f32, dy: f32, clip: Bounds<Pixe
                 id: HitboxId { value: hitboxes.len() },
                 element_id: hb.element_id.clone(),
                 bounds: hb.bounds,
-                cursor: hb.cursor
+                cursor: hb.cursor,
+                interaction: hb.interaction.clone()
             })
         }
         return
@@ -179,7 +213,8 @@ priv fn replay_hitboxes(cached: Vec<Hitbox>, dx: f32, dy: f32, clip: Bounds<Pixe
                 id: HitboxId { value: hitboxes.len() },
                 element_id: hb.element_id.clone(),
                 bounds: clipped,
-                cursor: hb.cursor
+                cursor: hb.cursor,
+                interaction: hb.interaction.clone()
             })
         }
     }

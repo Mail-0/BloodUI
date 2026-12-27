@@ -156,8 +156,144 @@ pub fn Style.refine(mut style: Style, move refinement: StyleRefinement) {
     }
 }
 
+pub fn Styled.when_some<S: Styled, T>(move item: S, move option: Option<T>, f: (move S, move T) -> S) -> S {
+    if move option is .Some(value) { f(move item, move value) } else { item }
+}
+
+pub fn Styled.when<S: Styled>(move item: S, condition: bool, f: (move S) -> S) -> S {
+    if condition { f(move item) } else { item }
+}
+
 pub trait Styled {
     fn refine(move item: Self, move refinement: StyleRefinement) -> Self
+
+    fn gap_0(move item: Self) -> Self { Styled.gap(move item, 0.0) }
+    fn gap_1(move item: Self) -> Self { Styled.gap(move item, 4.0) }
+    fn gap_2(move item: Self) -> Self { Styled.gap(move item, 8.0) }
+    fn gap_3(move item: Self) -> Self { Styled.gap(move item, 12.0) }
+    fn gap_4(move item: Self) -> Self { Styled.gap(move item, 16.0) }
+    fn gap_5(move item: Self) -> Self { Styled.gap(move item, 20.0) }
+    fn gap_6(move item: Self) -> Self { Styled.gap(move item, 24.0) }
+    fn gap_7(move item: Self) -> Self { Styled.gap(move item, 28.0) }
+    fn gap_8(move item: Self) -> Self { Styled.gap(move item, 32.0) }
+    fn gap_9(move item: Self) -> Self { Styled.gap(move item, 36.0) }
+    fn gap_10(move item: Self) -> Self { Styled.gap(move item, 40.0) }
+    fn gap_11(move item: Self) -> Self { Styled.gap(move item, 44.0) }
+    fn gap_12(move item: Self) -> Self { Styled.gap(move item, 48.0) }
+    fn gap_14(move item: Self) -> Self { Styled.gap(move item, 56.0) }
+    fn gap_16(move item: Self) -> Self { Styled.gap(move item, 64.0) }
+    fn gap_20(move item: Self) -> Self { Styled.gap(move item, 80.0) }
+    fn gap_24(move item: Self) -> Self { Styled.gap(move item, 96.0) }
+    fn gap_28(move item: Self) -> Self { Styled.gap(move item, 112.0) }
+    fn gap_32(move item: Self) -> Self { Styled.gap(move item, 128.0) }
+    fn gap_36(move item: Self) -> Self { Styled.gap(move item, 144.0) }
+    fn gap_40(move item: Self) -> Self { Styled.gap(move item, 160.0) }
+    fn gap_44(move item: Self) -> Self { Styled.gap(move item, 176.0) }
+    fn gap_48(move item: Self) -> Self { Styled.gap(move item, 192.0) }
+    fn gap_52(move item: Self) -> Self { Styled.gap(move item, 208.0) }
+    fn gap_56(move item: Self) -> Self { Styled.gap(move item, 224.0) }
+    fn gap_60(move item: Self) -> Self { Styled.gap(move item, 240.0) }
+    fn gap_64(move item: Self) -> Self { Styled.gap(move item, 256.0) }
+    fn gap_72(move item: Self) -> Self { Styled.gap(move item, 288.0) }
+    fn gap_80(move item: Self) -> Self { Styled.gap(move item, 320.0) }
+    fn gap_96(move item: Self) -> Self { Styled.gap(move item, 384.0) }
+    fn p_0(move item: Self) -> Self { Styled.p(move item, 0.0) }
+    fn p_1(move item: Self) -> Self { Styled.p(move item, 4.0) }
+    fn p_2(move item: Self) -> Self { Styled.p(move item, 8.0) }
+    fn p_3(move item: Self) -> Self { Styled.p(move item, 12.0) }
+    fn p_4(move item: Self) -> Self { Styled.p(move item, 16.0) }
+    fn p_5(move item: Self) -> Self { Styled.p(move item, 20.0) }
+    fn p_6(move item: Self) -> Self { Styled.p(move item, 24.0) }
+    fn p_7(move item: Self) -> Self { Styled.p(move item, 28.0) }
+    fn p_8(move item: Self) -> Self { Styled.p(move item, 32.0) }
+    fn p_9(move item: Self) -> Self { Styled.p(move item, 36.0) }
+    fn p_10(move item: Self) -> Self { Styled.p(move item, 40.0) }
+    fn p_11(move item: Self) -> Self { Styled.p(move item, 44.0) }
+    fn p_12(move item: Self) -> Self { Styled.p(move item, 48.0) }
+    fn p_14(move item: Self) -> Self { Styled.p(move item, 56.0) }
+    fn p_16(move item: Self) -> Self { Styled.p(move item, 64.0) }
+    fn p_20(move item: Self) -> Self { Styled.p(move item, 80.0) }
+    fn p_24(move item: Self) -> Self { Styled.p(move item, 96.0) }
+    fn p_28(move item: Self) -> Self { Styled.p(move item, 112.0) }
+    fn p_32(move item: Self) -> Self { Styled.p(move item, 128.0) }
+    fn p_36(move item: Self) -> Self { Styled.p(move item, 144.0) }
+    fn p_40(move item: Self) -> Self { Styled.p(move item, 160.0) }
+    fn p_44(move item: Self) -> Self { Styled.p(move item, 176.0) }
+    fn p_48(move item: Self) -> Self { Styled.p(move item, 192.0) }
+    fn p_52(move item: Self) -> Self { Styled.p(move item, 208.0) }
+    fn p_56(move item: Self) -> Self { Styled.p(move item, 224.0) }
+    fn p_60(move item: Self) -> Self { Styled.p(move item, 240.0) }
+    fn p_64(move item: Self) -> Self { Styled.p(move item, 256.0) }
+    fn p_72(move item: Self) -> Self { Styled.p(move item, 288.0) }
+    fn p_80(move item: Self) -> Self { Styled.p(move item, 320.0) }
+    fn p_96(move item: Self) -> Self { Styled.p(move item, 384.0) }
+    fn px_0(move item: Self) -> Self { Styled.px(move item, 0.0) }
+    fn px_1(move item: Self) -> Self { Styled.px(move item, 4.0) }
+    fn px_2(move item: Self) -> Self { Styled.px(move item, 8.0) }
+    fn px_3(move item: Self) -> Self { Styled.px(move item, 12.0) }
+    fn px_4(move item: Self) -> Self { Styled.px(move item, 16.0) }
+    fn px_5(move item: Self) -> Self { Styled.px(move item, 20.0) }
+    fn px_6(move item: Self) -> Self { Styled.px(move item, 24.0) }
+    fn px_7(move item: Self) -> Self { Styled.px(move item, 28.0) }
+    fn px_8(move item: Self) -> Self { Styled.px(move item, 32.0) }
+    fn px_9(move item: Self) -> Self { Styled.px(move item, 36.0) }
+    fn px_10(move item: Self) -> Self { Styled.px(move item, 40.0) }
+    fn px_11(move item: Self) -> Self { Styled.px(move item, 44.0) }
+    fn px_12(move item: Self) -> Self { Styled.px(move item, 48.0) }
+    fn px_14(move item: Self) -> Self { Styled.px(move item, 56.0) }
+    fn px_16(move item: Self) -> Self { Styled.px(move item, 64.0) }
+    fn px_20(move item: Self) -> Self { Styled.px(move item, 80.0) }
+    fn px_24(move item: Self) -> Self { Styled.px(move item, 96.0) }
+    fn px_28(move item: Self) -> Self { Styled.px(move item, 112.0) }
+    fn px_32(move item: Self) -> Self { Styled.px(move item, 128.0) }
+    fn px_36(move item: Self) -> Self { Styled.px(move item, 144.0) }
+    fn px_40(move item: Self) -> Self { Styled.px(move item, 160.0) }
+    fn px_44(move item: Self) -> Self { Styled.px(move item, 176.0) }
+    fn px_48(move item: Self) -> Self { Styled.px(move item, 192.0) }
+    fn px_52(move item: Self) -> Self { Styled.px(move item, 208.0) }
+    fn px_56(move item: Self) -> Self { Styled.px(move item, 224.0) }
+    fn px_60(move item: Self) -> Self { Styled.px(move item, 240.0) }
+    fn px_64(move item: Self) -> Self { Styled.px(move item, 256.0) }
+    fn px_72(move item: Self) -> Self { Styled.px(move item, 288.0) }
+    fn px_80(move item: Self) -> Self { Styled.px(move item, 320.0) }
+    fn px_96(move item: Self) -> Self { Styled.px(move item, 384.0) }
+    fn py_0(move item: Self) -> Self { Styled.py(move item, 0.0) }
+    fn py_1(move item: Self) -> Self { Styled.py(move item, 4.0) }
+    fn py_2(move item: Self) -> Self { Styled.py(move item, 8.0) }
+    fn py_3(move item: Self) -> Self { Styled.py(move item, 12.0) }
+    fn py_4(move item: Self) -> Self { Styled.py(move item, 16.0) }
+    fn py_5(move item: Self) -> Self { Styled.py(move item, 20.0) }
+    fn py_6(move item: Self) -> Self { Styled.py(move item, 24.0) }
+    fn py_7(move item: Self) -> Self { Styled.py(move item, 28.0) }
+    fn py_8(move item: Self) -> Self { Styled.py(move item, 32.0) }
+    fn py_9(move item: Self) -> Self { Styled.py(move item, 36.0) }
+    fn py_10(move item: Self) -> Self { Styled.py(move item, 40.0) }
+    fn py_11(move item: Self) -> Self { Styled.py(move item, 44.0) }
+    fn py_12(move item: Self) -> Self { Styled.py(move item, 48.0) }
+    fn py_14(move item: Self) -> Self { Styled.py(move item, 56.0) }
+    fn py_16(move item: Self) -> Self { Styled.py(move item, 64.0) }
+    fn py_20(move item: Self) -> Self { Styled.py(move item, 80.0) }
+    fn py_24(move item: Self) -> Self { Styled.py(move item, 96.0) }
+    fn py_28(move item: Self) -> Self { Styled.py(move item, 112.0) }
+    fn py_32(move item: Self) -> Self { Styled.py(move item, 128.0) }
+    fn py_36(move item: Self) -> Self { Styled.py(move item, 144.0) }
+    fn py_40(move item: Self) -> Self { Styled.py(move item, 160.0) }
+    fn py_44(move item: Self) -> Self { Styled.py(move item, 176.0) }
+    fn py_48(move item: Self) -> Self { Styled.py(move item, 192.0) }
+    fn py_52(move item: Self) -> Self { Styled.py(move item, 208.0) }
+    fn py_56(move item: Self) -> Self { Styled.py(move item, 224.0) }
+    fn py_60(move item: Self) -> Self { Styled.py(move item, 240.0) }
+    fn py_64(move item: Self) -> Self { Styled.py(move item, 256.0) }
+    fn py_72(move item: Self) -> Self { Styled.py(move item, 288.0) }
+    fn py_80(move item: Self) -> Self { Styled.py(move item, 320.0) }
+    fn py_96(move item: Self) -> Self { Styled.py(move item, 384.0) }
+    fn rounded_none(move item: Self) -> Self { Styled.rounded(move item, 0.0) }
+    fn rounded_sm(move item: Self) -> Self { Styled.rounded(move item, 2.0) }
+    fn rounded_md(move item: Self) -> Self { Styled.rounded(move item, 6.0) }
+    fn rounded_lg(move item: Self) -> Self { Styled.rounded(move item, 8.0) }
+    fn rounded_xl(move item: Self) -> Self { Styled.rounded(move item, 12.0) }
+    fn rounded_full(move item: Self) -> Self { Styled.rounded(move item, 9999.0) }
+
     fn flex(move item: Self) -> Self { Styled.refine(move item, .Display(.Flex)) }
     fn flex_col(move item: Self) -> Self { Styled.refine(move item, .FlexDirection(.Column)) }
     fn flex_row(move item: Self) -> Self { Styled.refine(move item, .FlexDirection(.Row)) }

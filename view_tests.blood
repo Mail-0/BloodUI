@@ -1,0 +1,78 @@
+namespace bloodui
+
+@derive(Copy)
+priv struct ParityCounter { priv count: u64 }
+
+@derive(Copy)
+priv struct ParityLabel { priv width: f32 }
+
+impl RenderOnce for ParityLabel {
+    fn render(move label: Self) -> AnyElement {
+        div().id(ElementId.new("parity-label")).size(.Px(label.width), .Px(10.0)).into_element()
+    }
+}
+
+impl Render for ParityCounter {
+    fn render(mut counter: Self, mut window: Window, mut cx: Context<Self>) -> AnyElement {
+        counter.count += 1
+        let _ = cx.notify() ?? ()
+        div().w(.Px(window.viewport_size().width.value))
+            .child(component(ParityLabel { width: counter.count.to_f32() })).into_element()
+    }
+}
+
+impl Render for ParityLabel {
+    fn render(mut label: Self, mut window: Window, mut _: Context<Self>) -> AnyElement {
+        div().size(.Px(label.width), .Px(50.0))
+            .push_text(SharedString.new("arena text"), mut window.ui)
+            .push(div().id(ElementId.new("arena-child")).size(.Px(10.0), .Px(10.0)), mut window.ui)
+            .child(div().id(ElementId.new("owned-child")).size(.Px(10.0), .Px(10.0))).into_element()
+    }
+}
+
+test "entity rendering retains pushed arena children alongside owned children" {
+    let app = App.new()
+    defer app.close()
+    let window = Window.new(WindowId { value: 0 }, window_options(100.0, 100.0))?
+    let label = app.new_entity(ParityLabel { width: 80.0 })?
+    let frame = window.render_with_app(div().child(label), mut app)?
+    assert frame.hitboxes.len() == 2
+    assert frame.hitboxes[0].element_id == .Some(ElementId.new("arena-child"))
+    assert frame.hitboxes[1].element_id == .Some(ElementId.new("owned-child"))
+    let found = false
+    for command in frame.commands {
+        if command is .Text { content, .. } && content == "arena text" { found = true }
+    }
+    assert found
+}
+
+test "render composes a mutable entity view with a consuming component" {
+    let app = App.new()
+    defer app.close()
+    let window = Window.new(WindowId { value: 0 }, window_options(100.0, 100.0))?
+    let counter = app.new_entity(ParityCounter { count: 7 })?
+    let view = counter.into_any_view()
+    assert view.entity_id() == counter.id()
+    let first = window.render_view(view, mut app)?
+    assert first.hitboxes.len() == 1
+    assert first.hitboxes[0].bounds.size().width == px(8.0)
+    let second = window.render_with_app(div().child(counter), mut app)?
+    assert second.hitboxes[0].bounds.size().width == px(9.0)
+    let context_required = { let _ = window.render(div().child(view))?; false } catch {
+        LayoutError.ViewRequiresApp => true
+        _ => ?
+    }
+    assert context_required is true
+    app.release(counter)?
+    let missing = { let _ = window.render_view(view, mut app)?; false } catch {
+        AppError.MissingEntity => true
+        _ => ?
+    }
+    assert missing is true
+}
+
+test "stateless components render without an app" {
+    let window = Window.new(WindowId { value: 0 }, window_options(100.0, 100.0))?
+    let frame = window.render(div().child(component(ParityLabel { width: 0.0 })))?
+    assert frame.hitboxes.is_empty()
+}
