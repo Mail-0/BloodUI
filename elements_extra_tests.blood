@@ -145,6 +145,19 @@ test "deferred anchored builders escape the parent clip and preserve stable pain
     assert window.render(div().child(deferred(anchored())))?.hitboxes.is_empty()
 }
 
+test "a nested deferred element paints and hits below a higher priority parent" {
+    let window = extra_window(60.0, 60.0)?
+    let parent = div().id(ElementId.new("parent overlay")).size_full().bg(rgb(0x111111))
+        .child(deferred(div().id(ElementId.new("nested overlay")).size_full().bg(rgb(0x222222))).with_priority(-5))
+    let frame = window.render(deferred(move parent).with_priority(10))?
+    assert frame.hitboxes.len() == 2
+    assert frame.hitboxes[0].element_id == .Some(ElementId.new("nested overlay"))
+    assert frame.hitboxes[1].element_id == .Some(ElementId.new("parent overlay"))
+    let .Quads(quads) = frame.batches[0] else { assert false; return }
+    assert quads[0].background == .Some(rgb(0x222222))
+    assert quads[1].background == .Some(rgb(0x111111))
+}
+
 priv fn extra_quad(bounds: Bounds<Pixels>, mut scene: Scene) {
     scene.insert_quad(Quad { bounds, background: .Some(rgb(0x1144AA)) })
 }

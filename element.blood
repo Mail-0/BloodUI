@@ -963,6 +963,7 @@ priv struct RenderArena {
     priv highlights: Vec<TextHighlight>
     priv overlays: Vec<DeferredArenaNode> = []
     priv overlay_sequence: u64 = 0
+    priv painting_overlay: Option<LayoutId> = .None
 }
 
 priv fn RenderArena.new() -> RenderArena {
@@ -976,6 +977,7 @@ priv fn RenderArena.clear(mut arena: RenderArena) {
     arena.highlights.clear()
     arena.overlays.clear()
     arena.overlay_sequence = 0
+    arena.painting_overlay = .None
 }
 
 priv fn push_styled_text_arena_node(
@@ -1213,12 +1215,10 @@ priv fn render_arena_node(
     let bounds = Bounds.new(point(px(origin.x.value + translation.x.value), px(origin.y.value + translation.y.value)), extent)
     let rare_idx = node.rare_idx
     if rare_idx != ARENA_NONE {
-        if arena.rare[rare_idx.to_u64()].priority is .Some(priority) {
-            arena.rare[rare_idx.to_u64()].priority = .None
-            let overlay_placement = PaintPlacement { clip: placement.viewport, viewport: placement.viewport, translation: placement.translation, input: placement.input }
-            let sequence = arena.overlay_sequence
-            arena.overlay_sequence += 1
-            arena.overlays.push(DeferredArenaNode { priority, sequence, id, placement: overlay_placement, color: inherited_color, opacity: inherited_opacity })
+        if arena.rare[rare_idx.to_u64()].priority.is_some() && arena.painting_overlay != .Some(id) {
+            if arena.painting_overlay.is_none() {
+                collect_arena_overlays(id, tree, mut arena, placement, inherited_color, inherited_opacity)?
+            }
             return
         }
         if arena.rare[rare_idx.to_u64()].anchor is .Some(anchor_at) {
@@ -1742,16 +1742,50 @@ impl IntoUi for Deferred {
     }
 }
 
+priv fn collect_arena_overlays(
+    id: LayoutId, tree: LayoutTree, mut arena: RenderArena, placement: PaintPlacement,
+    inherited_color: Rgba, inherited_opacity: f32
+) -> () fails { ElementError } {
+    let node = arena.nodes[id.value]
+    if node.display == .None { return }
+    let .Some(layout_bounds) = tree.bounds(id) else { fail .NotLaidOut }
+    let origin = layout_bounds.origin()
+    let translation = placement.translation
+    let rare = node.rare_idx
+    if rare != ARENA_NONE {
+        if arena.rare[rare.to_u64()].priority is .Some(priority) {
+            let overlay_placement = PaintPlacement { clip: placement.viewport, viewport: placement.viewport, translation, input: placement.input }
+            let sequence = arena.overlay_sequence
+            arena.overlay_sequence += 1
+            arena.overlays.push(DeferredArenaNode { priority, sequence, id, placement: overlay_placement, color: inherited_color, opacity: inherited_opacity })
+        }
+        if arena.rare[rare.to_u64()].anchor is .Some(anchor) {
+            let anchored_origin = anchor_bounds(anchor, layout_bounds.size(), placement.viewport).origin()
+            translation = point(px(anchored_origin.x.value - origin.x.value), px(anchored_origin.y.value - origin.y.value))
+        }
+    }
+    let child_placement = PaintPlacement { clip: placement.clip, viewport: placement.viewport, translation, input: placement.input }
+    let color = node.text_color ?? inherited_color
+    let opacity = node.opacity * inherited_opacity
+    let child = tree.nodes[id.value].first_child
+    while child != LAYOUT_NONE {
+        collect_arena_overlays(LayoutId { value: child.to_u64() }, tree, mut arena, child_placement, color, opacity)?
+        child = tree.nodes[child.to_u64()].next_sibling
+    }
+}
+
 priv fn render_arena_overlays(
     tree: LayoutTree, mut arena: RenderArena, mut hitboxes: Vec<Hitbox>, mut commands: Vec<PaintCommand>,
     mut scene: Scene, atlas: SpriteAtlas, mut cache: ViewCache, mut system: TextSystem
 ) -> () fails { ElementError, LayoutError } {
+    arena.overlays.sort_by { a, b => if a.priority != b.priority { b.priority.cmp(a.priority) } else { b.sequence.cmp(a.sequence) } }
     while !arena.overlays.is_empty() {
-        arena.overlays.sort_by { a, b => if a.priority != b.priority { b.priority.cmp(a.priority) } else { b.sequence.cmp(a.sequence) } }
         let entry = arena.overlays.pop() ?? { fail .NotLaidOut }
+        arena.painting_overlay = .Some(entry.id)
         render_arena_node(entry.id, tree, mut arena, entry.placement, entry.color, entry.opacity,
             mut hitboxes, mut commands, mut scene, atlas, mut cache, mut system)?
     }
+    arena.painting_overlay = .None
 }
 
 priv fn finish_render_arena(mut window: Window, root_id: LayoutId) -> PaintFrame fails { LayoutError, ElementError } {
