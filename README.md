@@ -50,6 +50,28 @@ blood bench
 
 Each frame times layout, prepaint, and paint (`render_ns`) separately from `compile_frame` (`compile_ns`). `FrameStats` reports p50/p90/p95/p99/max and overruns against a `FrameBudget` such as `FrameBudget.at_hz(144)`. `BenchFrame.present` adds native present time when a `NativeWindow` is available. GPU timestamps and shader statistics are not measured because `pkg/ui` does not expose them.
 
+## GPUI comparison
+
+BloodUI's `dashboard_table` and `realistic_ui` benchmarks were compared against GPUI's `gpui_platform` benches ([zed#67868](https://github.com/zed-industries/zed/pull/67868)) built from source on the same GPU-less Linux x86_64 VM (2 vCPUs). Only CPU frame time is compared, because GPUI's GPU work runs on lavapipe there. Caching matches GPUI: the dashboard is one uncached view, and the workspace caches only its 4 top-level views (project panel, 2 editor panes, agent panel). Editor lines are one styled text run per line, as in GPUI. GPUI numbers are midpoints of its measured ranges; BloodUI numbers are medians of 3 runs of `blood bench --samples 10`.
+
+| Scenario | GPUI ms | BloodUI ms | Speedup |
+| --- | --- | --- | --- |
+| `dashboard_table_30_refresh` | 0.95 | 0.073 | 12.95x |
+| `dashboard_table_300_refresh` | 7.80 | 0.494 | 15.78x |
+| `dashboard_table_3000_refresh` | 78.00 | 4.943 | 15.78x |
+| `dashboard_table_3000_hover` | 78.00 | 4.902 | 15.91x |
+| `dashboard_table_3000_scroll` | 78.00 | 5.787 | 13.48x |
+| `realistic_ui_full_refresh` | 3.15 | 0.242 | 13.02x |
+| `realistic_ui_cursor_blink` | 1.45 | 0.133 | 10.91x |
+| `realistic_ui_typing` | 1.45 | 0.142 | 10.18x |
+| `realistic_ui_editor_scroll` | 2.40 | 0.223 | 10.75x |
+| `realistic_ui_hover` | 1.45 | 0.074 | 19.55x |
+| `realistic_ui_project_panel_navigation` | 1.45 | 0.096 | 15.16x |
+| `realistic_ui_window_resize` | 4.20 | 0.263 | 15.99x |
+
+- Geometric mean (12 comparable scenarios): 13.88x faster for BloodUI.
+- Not comparable: `realistic_ui_font_zoom` is excluded because BloodUI's `TextSystem` is a basic TrueType/ASCII subset without OpenType, bidi, or font fallback, so it does less text work than GPUI.
+
 ## Rune comparison
 
 `rune_bench.blood` and `bench_rune_*` in `benches.blood` port [Rune](https://github.com/anomalyco/rune)'s `examples/perf-bench` workloads (same element counts, sizes, state changes, and input sequences) to BloodUI. To compare in both directions, BloodUI's `dashboard_table` and `realistic_ui` fixtures were also ported to Rune under `bench/rune_ports/` using matching non-virtualized rows, syntax color spans (`ColorSpan`), and per-panel `memo` keys (`ws.project`, `ws.editor.0`, `ws.editor.1`, `ws.agent`).
