@@ -92,3 +92,43 @@ test "realistic workspace typing keeps the caret on short lines" {
     ws.type_char(1)
     assert ws.cursor_col == 2 && ws.lines[143] == "}b"
 }
+
+test "rune perf-bench ports render expected nodes and state transitions" {
+    let static_b = RuneStaticBench.open()?
+    defer static_b.close()
+    let sf = static_b.frame()?
+    assert sf.native.quads.len() >= 80 && bench_frame_text(sf).contains("Service Node 00")
+
+    let list_b = RuneListBench.open(100, 1120.0, 760.0, .RebuildVirt)?
+    defer list_b.close()
+    let lf = list_b.frame_rebuild()?
+    assert bench_frame_text(lf).contains("slot-0 #1")
+
+    let resize_b = RuneListBench.open(100, 960.0, 760.0, .ResizeVirt)?
+    defer resize_b.close()
+    let rf1 = resize_b.frame_resize()?
+    let rf2 = resize_b.frame_resize()?
+    assert rf1.paint.viewport.size().width.value == 1280.0 && rf2.paint.viewport.size().width.value == 960.0
+
+    let churn_b = RuneChurnBench.open()?
+    defer churn_b.close()
+    let cf = churn_b.frame()?
+    assert churn_b.items.len() == RUNE_CHURN_ROWS && cf.checksum() > 0
+
+    let grid_b = RuneGridBench.open(true)?
+    defer grid_b.close()
+    let gf = grid_b.frame()?
+    assert gf.native.quads.len() >= 100 && bench_frame_text(gf).contains("R0C0")
+
+    let ed_b = RuneEditorBench.open()?
+    defer ed_b.close()
+    let orig_len = ed_b.paragraphs[ed_b.caret_para].len()
+    let _ = ed_b.frame()?
+    assert ed_b.paragraphs[ed_b.caret_para].len() == orig_len + 1
+    let _ = ed_b.frame()?
+    assert ed_b.paragraphs[ed_b.caret_para].len() == orig_len
+
+    let hit_b = RuneHitBench.open(false)?
+    defer hit_b.close()
+    assert hit_b.pick_step() > 0
+}
