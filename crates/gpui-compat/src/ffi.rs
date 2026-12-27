@@ -84,6 +84,7 @@ pub(crate) struct Event {
     pub x: f32,
     pub y: f32,
     pub key_len: u64,
+    pub text_len: u64,
 }
 
 extern "C" {
@@ -145,6 +146,8 @@ extern "C" {
         detail: u32,
         bytes: *const u8,
         len: usize,
+        text: *const u8,
+        text_len: usize,
     ) -> bool;
     fn bloodui_cabi_poll_event(
         engine: u64,
@@ -179,8 +182,8 @@ impl Engine {
         });
         let engine = Self(unsafe { bloodui_cabi_engine_new() });
         assert!(
-            engine.0 != 0 && unsafe { bloodui_cabi_version() } == 1,
-            "cannot initialize BloodUI ABI v1"
+            engine.0 != 0 && unsafe { bloodui_cabi_version() } == 2,
+            "cannot initialize BloodUI ABI v2"
         );
         Rc::new(engine)
     }
@@ -329,7 +332,7 @@ impl HostWindow {
         unsafe { bloodui_cabi_push_mouse_event(self.engine.0, self.id, &event) }
     }
 
-    pub fn push_key(&self, kind: u32, modifiers: u32, detail: u32, key: &str) -> bool {
+    pub fn push_key(&self, kind: u32, modifiers: u32, detail: u32, key: &str, text: &str) -> bool {
         unsafe {
             bloodui_cabi_push_key_event(
                 self.engine.0,
@@ -339,11 +342,13 @@ impl HostWindow {
                 detail,
                 key.as_ptr(),
                 key.len(),
+                text.as_ptr(),
+                text.len(),
             )
         }
     }
 
-    pub fn poll(&self, wait: u64) -> Option<(Event, String)> {
+    pub fn poll(&self, wait: u64) -> Option<(Event, String, Option<String>)> {
         let mut event = Event::default();
         let mut short = [0_u8; 64];
         let read = |event: &mut Event, buf: &mut [u8], wait| unsafe {
@@ -356,16 +361,21 @@ impl HostWindow {
                 buf.len(),
             )
         };
+        let decode = |event: Event, bytes: &[u8]| {
+            let key_end = event.key_len as usize;
+            let text_end = key_end + event.text_len as usize;
+            let key = std::str::from_utf8(bytes.get(..key_end)?).ok()?.to_owned();
+            let text = std::str::from_utf8(bytes.get(key_end..text_end)?).ok()?;
+            Some((event, key, (!text.is_empty()).then(|| text.to_owned())))
+        };
         match read(&mut event, &mut short, wait) {
-            1 => String::from_utf8(short[..event.key_len as usize].to_vec())
-                .ok()
-                .map(|key| (event, key)),
+            1 => decode(event, &short),
             2 => {
-                let mut long = vec![0; event.key_len as usize];
+                let mut long = vec![0; (event.key_len + event.text_len) as usize];
                 if read(&mut event, &mut long, 0) != 1 {
                     return None;
                 }
-                String::from_utf8(long).ok().map(|key| (event, key))
+                decode(event, &long)
             }
             _ => None,
         }

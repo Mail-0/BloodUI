@@ -52,6 +52,7 @@ pub struct CabiEvent {
     pub x: f32 = 0.0
     pub y: f32 = 0.0
     pub key_len: u64 = 0
+    pub text_len: u64 = 0
 }
 
 @repr(C) @derive(Copy)
@@ -80,7 +81,7 @@ priv struct CabiNode {
 
 @derive(Copy)
 priv struct CabiHitbox { priv id: u64, priv bounds: Bounds<Pixels> }
-priv struct CabiQueuedEvent { priv event: CabiEvent, priv key: str }
+priv struct CabiQueuedEvent { priv event: CabiEvent, priv key: str = "", priv text: str = "" }
 
 priv struct CabiWindow {
     priv width: f32
@@ -120,7 +121,7 @@ priv fn cabi_window_write<T>(engine: u64, window: u64, move fallback: T, write: 
 }
 
 @export("bloodui_cabi_version")
-pub fn cabi_version() -> u32 { 1 }
+pub fn cabi_version() -> u32 { 2 }
 
 @export("bloodui_cabi_engine_new")
 pub fn cabi_engine_new() -> u64 { std.hot.box_new(CabiEngine {}) }
@@ -447,7 +448,7 @@ pub fn cabi_hit_test_all(engine: u64, window: u64, x: f32, y: f32, mut out: [u64
 
 @export("bloodui_cabi_push_mouse_event")
 pub fn cabi_push_mouse_event(engine: u64, window: u64, event: CabiEvent) -> bool {
-    if event.kind < 1 || event.kind > 3 || !event.x.is_finite() || !event.y.is_finite() || event.detail > 3 || event.key_len != 0 { return false }
+    if event.kind < 1 || event.kind > 3 || !event.x.is_finite() || !event.y.is_finite() || event.detail > 3 || event.key_len != 0 || event.text_len != 0 { return false }
     cabi_window_write(engine, window, false) { win =>
         win.events.push(CabiQueuedEvent { event, key: "" })
         true
@@ -455,11 +456,12 @@ pub fn cabi_push_mouse_event(engine: u64, window: u64, event: CabiEvent) -> bool
 }
 
 @export("bloodui_cabi_push_key_event")
-pub fn cabi_push_key_event(engine: u64, window: u64, kind: u32, modifiers: u32, detail: u32, key_bytes: [u8]) -> bool {
+pub fn cabi_push_key_event(engine: u64, window: u64, kind: u32, modifiers: u32, detail: u32, key_bytes: [u8], text_bytes: [u8]) -> bool {
     if kind < 4 || kind > 5 || key_bytes.is_empty() { return false }
     let .Ok(key) = (try { std.bytes.to_str(key_bytes)? }) else { return false }
+    let .Ok(text) = (try { std.bytes.to_str(text_bytes)? }) else { return false }
     cabi_window_write(engine, window, false) { win =>
-        win.events.push(CabiQueuedEvent { event: CabiEvent { kind, modifiers, detail, key_len: key.len() }, key: key.clone() })
+        win.events.push(CabiQueuedEvent { event: CabiEvent { kind, modifiers, detail, key_len: key.len(), text_len: text.len() }, key: key.clone(), text: text.clone() })
         true
     }
 }
@@ -479,7 +481,8 @@ priv fn cabi_mouse_button(button: MouseButton) -> u32 {
 }
 
 priv fn cabi_native_key(kind: u32, detail: u32, stroke: Keystroke) -> CabiQueuedEvent {
-    CabiQueuedEvent { event: CabiEvent { kind, detail, modifiers: cabi_modifiers(stroke.modifiers), key_len: stroke.key.len() }, key: stroke.key.clone() }
+    let text = if stroke.key_char is .Some(value) { value } else { "" }
+    CabiQueuedEvent { event: CabiEvent { kind, detail, modifiers: cabi_modifiers(stroke.modifiers), key_len: stroke.key.len(), text_len: text.len() }, key: stroke.key.clone(), text }
 }
 
 priv fn cabi_poll_native(host: u64, scale: f32, wait_ms: u64) -> Vec<CabiQueuedEvent> needs { ui.WindowHost } {
@@ -525,8 +528,9 @@ pub fn cabi_poll_event(engine: u64, window: u64, wait_ms: u64, mut out: CabiEven
         if win.events.is_empty() { return 0 }
         let next = win.events[win.event_cursor]
         out = next.event
-        if key.len() < out.key_len { return 2 }
+        if key.len() < out.key_len + out.text_len { return 2 }
         for i in 0..out.key_len { key[i] = next.key.byte(i) }
+        for i in 0..out.text_len { key[out.key_len + i] = next.text.byte(i) }
         win.event_cursor += 1
         1
     }

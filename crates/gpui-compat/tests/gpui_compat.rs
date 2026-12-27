@@ -119,6 +119,41 @@ fn counter_layout_focus_input_and_tasks_use_the_headless_runtime() -> anyhow::Re
 }
 
 #[test]
+fn printable_key_text_reaches_key_down_handlers() -> anyhow::Result<()> {
+    struct KeyLog(Vec<Option<String>>);
+
+    impl Render for KeyLog {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, _| {
+                view.0.push(event.keystroke.key_char.clone());
+            }))
+        }
+    }
+
+    let cx = TestAppContext::new();
+    let window = cx.update(|cx| {
+        cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| KeyLog(vec![])))
+    })?;
+    let long_text = "é".repeat(40);
+    cx.update(|cx| {
+        window.update_window(cx, |window, _| {
+            let mut printable = Keystroke::parse("shift-é").unwrap();
+            printable.key_char = Some("É".into());
+            assert!(window.queue_keystroke(printable.clone()));
+            printable.key_char = Some(long_text.clone());
+            assert!(window.queue_keystroke(printable));
+            assert!(window.queue_keystroke(Keystroke::parse("left").unwrap()));
+        })
+    })?;
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| window.read(cx).unwrap().0.clone()),
+        vec![Some("É".into()), Some(long_text), None]
+    );
+    Ok(())
+}
+
+#[test]
 fn application_accepts_an_empty_app_and_rejects_invalid_windows() {
     Application::headless().run(|cx| {
         let invalid = Bounds::new(point(px(0.0), px(0.0)), size(px(-1.0), px(10.0)));

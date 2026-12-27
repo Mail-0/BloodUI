@@ -18,7 +18,7 @@ cargo run --manifest-path crates/gpui-compat/Cargo.toml --example counter
 
 Rust owns application state, closures, listener routing, key bindings and futures. BloodUI owns layout, prepaint, scene compilation, clipped hit testing, text metrics and native presentation. The compatibility surface includes entities, views, `div()`, common style builders, focus, mouse and key handlers, and the foreground and background executors. It does not implement every GPUI element, custom element lifecycle, platform option, key context expression, or OS integration. Headless windows have no native host.
 
-## C ABI v1
+## C ABI v2
 
 From the BloodUI root, generate the shared library and C header:
 
@@ -31,5 +31,5 @@ Use a `.dylib` suffix on macOS. The generated header has the exact declarations 
 - `window_new` takes kind `0` for headless, `1` for native, or `2` for native fullscreen. Window extents, node bounds and pointer positions are in BloodUI viewport pixels.
 - Start with `frame_begin`, then push one root with parent `0` followed by its descendants. Node indices are nonzero and frame-local. Optional hitbox IDs are caller-supplied; zero disables the hitbox. `frame_end` performs layout and scene compilation and `present` submits the result to the native host. Empty frames are valid.
 - Width and height kinds are `0` auto, `1` pixels, and `2` fraction of parent. Style flags `1, 2, 4, 8, 16, 32, 64, 128, 256, 512` select column, centered items, centered justification, space-between justification, overflow clipping, background color, text color, border color, hidden display, and zero flex basis, respectively. Colors use `0xRRGGBBAA`. Set `shrink` to `1.0` for default flex shrinking.
-- Event kinds `1–7` are mouse down, mouse up, mouse move, key down, key up, resize, and close. Mouse details `1–3` are left, right, and middle. Key detail `1` means repeat. Modifier bits from low to high are control, alt, shift, platform, and function. Poll returns `0` for empty, `1` for an event, or `2` if the key buffer is too small; resize the buffer to `out.key_len` and retry.
+- Event kinds `1–7` are mouse down, mouse up, mouse move, key down, key up, resize, and close. Mouse details `1–3` are left, right, and middle. Key detail `1` means repeat. Modifier bits from low to high are control, alt, shift, platform, and function. The poll buffer holds `out.key_len` UTF-8 bytes for the key followed by `out.text_len` UTF-8 bytes for the typed text (zero if absent). Poll returns `0` for empty, `1` for an event, or `2` if the buffer is too small; resize the buffer to `out.key_len + out.text_len` and retry.
 - `hit_test_all` and `shape_text` return the total result count and write up to the supplied capacity. `measure_text` reports shaped line width and metrics, plus a line count for the requested wrap width; zero wrap width disables wrapping. Text and titles are UTF-8.

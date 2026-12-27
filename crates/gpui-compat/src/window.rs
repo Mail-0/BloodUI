@@ -320,10 +320,17 @@ impl Window {
             x: position.x.0,
             y: position.y.0,
             key_len: 0,
+            text_len: 0,
         })
     }
     pub fn queue_keystroke(&self, key: Keystroke) -> bool {
-        self.host.push_key(4, key.modifiers.bits(), 0, &key.key)
+        self.host.push_key(
+            4,
+            key.modifiers.bits(),
+            0,
+            &key.key,
+            key.key_char.as_deref().unwrap_or(""),
+        )
     }
 
     pub(crate) fn draw(&mut self, view: &AnyView, cx: &mut App) -> Result<()> {
@@ -391,9 +398,9 @@ impl Window {
 
     pub(crate) fn pump(&mut self, cx: &mut App, wait: u64) -> Result<()> {
         let mut wait = wait;
-        while let Some((event, key)) = self.host.poll(wait) {
+        while let Some((event, key, key_char)) = self.host.poll(wait) {
             wait = 0;
-            self.dispatch(event, key, cx);
+            self.dispatch(event, key, key_char, cx);
             if self.closed {
                 break;
             }
@@ -401,7 +408,7 @@ impl Window {
         Ok(())
     }
 
-    fn dispatch(&mut self, event: Event, key: String, cx: &mut App) {
+    fn dispatch(&mut self, event: Event, key: String, key_char: Option<String>, cx: &mut App) {
         let targets = self.targets.clone();
         let modifiers = Modifiers::from_bits(event.modifiers);
         let position = point(px(event.x), px(event.y));
@@ -492,7 +499,7 @@ impl Window {
                 let keystroke = Keystroke {
                     key,
                     modifiers,
-                    key_char: None,
+                    key_char,
                 };
                 let target = self
                     .focus
@@ -543,6 +550,10 @@ impl Window {
         route: &[usize],
         stroke: Keystroke,
     ) -> Option<Box<dyn Action>> {
+        let stroke = Keystroke {
+            key_char: None,
+            ..stroke
+        };
         let valid = |binding: &&crate::KeyBinding| {
             binding.context.as_ref().is_none_or(|context| {
                 route

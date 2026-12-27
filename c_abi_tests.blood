@@ -1,7 +1,7 @@
 namespace bloodui
 
 test "C ABI frames use BloodUI geometry, clipped hitboxes, and scene batches" {
-    assert cabi_version() == 1
+    assert cabi_version() == 2
     let engine = cabi_engine_new()
     defer { assert cabi_engine_free(engine) }
     let window = cabi_window_new(engine, 120.0, 80.0, 1.0, 0, [66, 85, 73])
@@ -46,7 +46,7 @@ test "C ABI queues input without consuming keys on short reads and shapes UTF-8"
     let key: [u8; 2] = [0, 0]
     assert cabi_poll_event(engine, window, 0, mut event, mut key) == 0
     assert cabi_push_mouse_event(engine, window, CabiEvent { kind: 1, x: 5.0, y: 6.0, detail: 1 })
-    assert cabi_push_key_event(engine, window, 4, 2, 1, [195, 169])
+    assert cabi_push_key_event(engine, window, 4, 2, 1, [195, 169], [])
     assert cabi_poll_event(engine, window, 0, mut event, mut key) == 1
     assert event.kind == 1 && event.x == 5.0
     let short: [u8; 1] = [0]
@@ -54,6 +54,13 @@ test "C ABI queues input without consuming keys on short reads and shapes UTF-8"
     assert event.key_len == 2 && short[0] == 0
     assert cabi_poll_event(engine, window, 0, mut event, mut key) == 1
     assert event.kind == 4 && event.modifiers == 2 && key[0] == 195 && key[1] == 169
+    assert cabi_poll_event(engine, window, 0, mut event, mut key) == 0
+    assert cabi_push_key_event(engine, window, 4, 2, 0, [97], [195, 137])
+    assert cabi_poll_event(engine, window, 0, mut event, mut key) == 2
+    assert event.key_len == 1 && event.text_len == 2
+    let printable: [u8; 3] = [0, 0, 0]
+    assert cabi_poll_event(engine, window, 0, mut event, mut printable) == 1
+    assert printable == [97u8, 195u8, 137u8]
     assert cabi_poll_event(engine, window, 0, mut event, mut key) == 0
     let metrics = CabiTextMetrics {}
     assert cabi_measure_text(engine, window, [195, 169], 16.0, 0.0, mut metrics)
@@ -82,7 +89,8 @@ test "C ABI rejects invalid arguments and closed windows" {
     assert cabi_node_push(engine, window, 0, CabiStyle { width_kind: 99 }, [], 0) == 0
     assert cabi_node_push(engine, window, 0, CabiStyle {}, [255], 0) == 0
     assert !cabi_push_mouse_event(engine, window, CabiEvent { kind: 4 })
-    assert !cabi_push_key_event(engine, window, 4, 0, 0, [255])
+    assert !cabi_push_key_event(engine, window, 4, 0, 0, [255], [])
+    assert !cabi_push_key_event(engine, window, 4, 0, 0, [97], [255])
     let metrics = CabiTextMetrics {}
     assert !cabi_measure_text(engine, window, [], 0.0, 0.0, mut metrics)
     assert cabi_window_free(engine, window)
