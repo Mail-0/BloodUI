@@ -197,9 +197,10 @@ test "OpenType pair formats and mark anchors resolve signed positioning values" 
     assert is_combining_mark(0x301) && is_combining_mark(0x5B0) && !is_combining_mark(65)
 }
 
-test "OpenType shaping preserves the positive advance of a spacing vowel mark" {
+priv fn devanagari_fixture() -> Vec<u8> {
     let cmap: Vec<u8> = [0, 0, 0, 1, 0, 3, 0, 10, 0, 0, 0, 12,
-        0, 12, 0, 0, 0, 0, 0, 28, 0, 0, 0, 0, 0, 0, 0, 1,
+        0, 12, 0, 0, 0, 0, 0, 40, 0, 0, 0, 0, 0, 0, 0, 2,
+        0, 0, 9, 0x15, 0, 0, 9, 0x15, 0, 0, 0, 35,
         0, 0, 9, 0x3E, 0, 0, 9, 0x3E, 0, 0, 0, 34]
     let bytes = fixture_table("cmap", cmap)
     let count = bytes[5].to_u64()
@@ -207,6 +208,11 @@ test "OpenType shaping preserves the positive advance of a spacing vowel mark" {
         let pos = 12 + i * 16
         if read_u32_be(bytes, pos) == 0x636D6170 { bytes[pos] = 0 }
     }
+    bytes
+}
+
+test "OpenType shaping preserves the positive advance of a spacing vowel mark" {
+    let bytes = devanagari_fixture()
     let face = FontFace.from_bytes(bytes.clone())?
     let glyph = face.glyph_id(0x93E)
     assert glyph.value == 34 && face.advance_width(glyph) > 0
@@ -215,6 +221,18 @@ test "OpenType shaping preserves the positive advance of a spacing vowel mark" {
     let line = system.shape_line("ा", px(20.0), [])
     assert line.runs[0].glyphs[0].advance.value > 0.0
     assert line.width == line.runs[0].glyphs[0].advance
+}
+
+test "wrapping moves the whole consonant and spacing vowel to the next row" {
+    let system = TextSystem.new()
+    let _ = system.load_font_bytes("monospace", .Normal, .Normal, devanagari_fixture())?
+    let font_size = px(20.0)
+    let consonant = system.shape_line("क", font_size, [])
+    let syllable = system.shape_line("का", font_size, [])
+    assert syllable.width.value > consonant.width.value
+    let wrapped = system.wrap_line("कका", font_size, [], px(consonant.width.value * 2.0))
+    assert wrapped.wrap_boundaries == [3]
+    assert system.wrap_line("का", font_size, [], consonant.width).wrap_boundaries.is_empty()
 }
 
 test "single-line carets interpolate interior grapheme boundaries of a ligature" {

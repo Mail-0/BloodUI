@@ -986,25 +986,38 @@ pub fn TextSystem.wrap_line(mut system: TextSystem, text: str, font_size: Pixels
     let bidi = line_has_rtl(line)
     if bidi { glyphs.sort_by(|a, b| a.index.cmp(b.index)) }
     let logical_x = 0.0f32
-    for glyph in glyphs {
+    let i: u64 = 0
+    while i < glyphs.len() {
+        let glyph = glyphs[i]
+        let cluster_start = snap_to_grapheme_boundary(text, glyph.index)
+        let cluster_end = std.text.next_grapheme(text, cluster_start)
         let x = if bidi { logical_x } else { glyph.position.x.value }
-        let space = text_break(text.byte(glyph.index))
-        if after_space && !space && is_grapheme_boundary(text, glyph.index) {
-            word_start = glyph.index
+        let end_x = x + glyph.advance.value
+        logical_x += glyph.advance.value
+        i += 1
+        while i < glyphs.len() && glyphs[i].index < cluster_end {
+            let next = glyphs[i]
+            let next_x = if bidi { logical_x } else { next.position.x.value }
+            end_x = std.num.max(end_x, next_x + next.advance.value)
+            logical_x += next.advance.value
+            i += 1
+        }
+        let space = text_break(text.byte(cluster_start))
+        if after_space && !space {
+            word_start = cluster_start
             word_x = x
         }
-        if !space && glyph.index > start && x + glyph.advance.value - start_x > wrap_width.value && is_grapheme_boundary(text, glyph.index) {
-            if word_start > start && x + glyph.advance.value - word_x <= wrap_width.value {
+        if !space && cluster_start > start && end_x - start_x > wrap_width.value {
+            if word_start > start && end_x - word_x <= wrap_width.value {
                 start = word_start
                 start_x = word_x
             } else {
-                start = glyph.index
+                start = cluster_start
                 start_x = x
             }
             wrap_boundaries.push(start)
         }
         after_space = space
-        logical_x += glyph.advance.value
     }
     WrappedLine { line, wrap_boundaries }
 }
