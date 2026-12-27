@@ -262,7 +262,7 @@ fn run_dashboard(name: &str, rows: usize, scenario: DashScenario, runs: usize) {
     let (med, p95) = measure_median_ms(3, runs, |tick| {
         let step = tick + 1;
         let y_pos = DASHBOARD_HEADER_HEIGHT + (2 + step % 2) as f32 * DASHBOARD_ROW_HEIGHT + 22.0;
-        let dy = if (step / 4) % 2 == 0 { -10.0 } else { 10.0 };
+        let dy = if (step / 4) % 2 == 0 { 10.0 } else { -10.0 };
         match scenario {
             DashScenario::Refresh => {
                 rt.invalidate();
