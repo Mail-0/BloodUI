@@ -15,6 +15,32 @@ pub fn TestAppContext.close(move cx: TestAppContext) {
     app.close()
 }
 
+pub fn TestAppContext.spawn(mut cx: TestAppContext, run: fn(mut App) -> ()) -> Task<()> {
+    cx.app.spawn(run)
+}
+
+pub fn TestAppContext.spawn_with<S: ForegroundJobState + std.Storable>(mut cx: TestAppContext, move state: S) -> Task<()> {
+    cx.app.spawn_with(move state)
+}
+
+pub fn TestAppContext.background_spawn<T: std.Portable + std.Storable, J: BackgroundJob<T> + std.Portable>(
+    mut cx: TestAppContext, move job: J,
+) -> Task<T> needs { std.sys.Threads, ExecutorWindowWake } {
+    cx.app.background_spawn<T, J>(move job)
+}
+
+pub fn TestAppContext.timer(mut cx: TestAppContext, delay: Timer) -> Task<()> {
+    cx.app.timer(delay)
+}
+
+pub fn TestAppContext.run_until_parked(mut cx: TestAppContext) -> u64 {
+    cx.app.run_until_parked()
+}
+
+pub fn TestAppContext.advance_clock(mut cx: TestAppContext, duration_ms: u64) -> u64 {
+    cx.app.advance_clock(duration_ms)
+}
+
 pub fn TestAppContext.open_window(mut cx: TestAppContext, options: WindowOptions) -> WindowId fails { WindowError } {
     let id = WindowId { value: cx.windows.len() }
     let window = provide { HeadlessHost } { PlatformHost.open(id, options)? }
@@ -33,6 +59,7 @@ pub fn TestAppContext.update_window<T>(mut cx: TestAppContext, id: WindowId, upd
 
 pub fn TestAppContext.render_window<E: IntoElement>(mut cx: TestAppContext, id: WindowId, move element: E) -> PaintFrame fails { WindowError, LayoutError, ElementError } {
     if id.value >= cx.windows.len() { fail .MissingWindow }
+    let _ = cx.run_until_parked()
     cx.windows[id.value].render(move element)?
 }
 
@@ -43,6 +70,7 @@ pub fn TestAppContext.render_window_with_app<E: IntoElement>(mut cx: TestAppCont
 
 pub fn TestAppContext.render_window_ui<E: IntoUi>(mut cx: TestAppContext, id: WindowId, build: fn(mut Ui) -> E) -> PaintFrame fails { WindowError, LayoutError, ElementError } {
     if id.value >= cx.windows.len() { fail .MissingWindow }
+    let _ = cx.run_until_parked()
     cx.windows[id.value].render_ui(build)?
 }
 

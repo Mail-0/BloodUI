@@ -415,8 +415,9 @@ priv fn native_host_point(ev: ui.engine.HostEvent, scale: f32) -> Point<Pixels> 
 @derive(Copy, Eq)
 pub enum NativeWindowError { OpenFailed }
 
-pub struct NativeWindow {
+pub linear struct NativeWindow {
     priv handle: u64
+    priv wakeup: WakeupHandle
     pub window: Window
     priv pointer: Point<Pixels>
     priv left_pressed: bool = false
@@ -433,8 +434,10 @@ pub fn NativeWindow.open(id: WindowId, options: WindowOptions) -> NativeWindow n
     if handle == 0 { fail NativeWindowError.OpenFailed }
     if options.bounds is .Fullscreen { let _ = ui.WindowHost.toggle_fullscreen(handle) }
     window.scene.native_text = true
-    NativeWindow { handle, window, pointer: point(px(0.0), px(0.0)) }
+    NativeWindow { handle, wakeup: WakeupHandle.for_native(handle), window, pointer: point(px(0.0), px(0.0)) }
 }
+
+pub fn NativeWindow.wakeup_handle(native: NativeWindow) -> WakeupHandle { native.wakeup.share() }
 
 pub fn NativeWindow.present(native: NativeWindow, frame: NativeFrame) -> u64 needs { ui.WindowHost } {
     if native.handle == 0 { return 0 }
@@ -443,12 +446,28 @@ pub fn NativeWindow.present(native: NativeWindow, frame: NativeFrame) -> u64 nee
 }
 
 pub fn NativeWindow.poll_events(mut native: NativeWindow, wait_ms: u64) -> Vec<NativeEvent> needs { ui.WindowHost } {
-    let events: Vec<NativeEvent> = []
-    if native.handle == 0 { return events }
+    let woken = consume_native_wakeup(mut native)
+    if native.handle == 0 { return [] }
     let raw: [ui.engine.HostEvent; 64] = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
-    let count = ui.WindowHost.poll(native.handle, wait_ms, mut raw)
-    for i in 0..std.num.min(count, raw.len()) {
-        let .Some(event) = translate_host_event(raw[i], native.window.scale_factor()) else { continue }
+    let count = ui.WindowHost.poll(native.handle, if woken { 0 } else { wait_ms }, mut raw)
+    let _ = consume_native_wakeup(mut native)
+    dispatch_native_events(mut native, raw[0..std.num.min(count, raw.len())])
+}
+
+priv fn consume_native_wakeup(mut native: NativeWindow) -> bool {
+    let woken = native.wakeup.take_woken()
+    if woken { native.window.invalidate() }
+    woken
+}
+
+priv fn dispatch_native_events(mut native: NativeWindow, raw: [ui.engine.HostEvent]) -> Vec<NativeEvent> {
+    let events: Vec<NativeEvent> = []
+    for event in raw {
+        if event.kind == ui.engine.EV_TICK {
+            native.window.invalidate()
+            continue
+        }
+        let .Some(event) = translate_host_event(event, native.window.scale_factor()) else { continue }
         match move event {
             .Mouse(.Down(down)) => {
                 native.pointer = down.position
@@ -480,6 +499,23 @@ pub fn NativeWindow.poll_events(mut native: NativeWindow, wait_ms: u64) -> Vec<N
         }
     }
     events
+}
+
+pub fn NativeWindow.poll_app_events(mut native: NativeWindow, mut app: App, wait_ms: u64) -> Vec<NativeEvent> needs { ui.WindowHost } {
+    app.foreground.native_now_ns = .Some({ => std.perf.now_ns() })
+    drain_native_tasks(mut native, mut app)
+    let wait = if native.window.is_dirty() { 0 } else { foreground_wait_ms(app.foreground, wait_ms) }
+    let events = native.poll_events(wait)
+    drain_native_tasks(mut native, mut app)
+    events
+}
+
+priv fn drain_native_tasks(mut native: NativeWindow, mut app: App) {
+    refresh_native_clock(mut app.foreground)
+    if app.run_until_parked() > 0 {
+        refresh_native_clock(mut app.foreground)
+        native.window.invalidate()
+    }
 }
 
 pub fn NativeWindow.upload_bitmap(native: NativeWindow, bitmap: DecodedBitmap) -> SpriteAsset needs { ui.WindowHost } fails { AssetError } {
@@ -530,9 +566,13 @@ pub fn NativeWindow.measure_text(native: NativeWindow, text: str, font_size: Pix
     px(ui.WindowHost.measure_text(native.handle, bytes.view_of(), font_size.value / scale, native_face(font).to_u64(), family.view_of()) * scale)
 }
 
-pub fn NativeWindow.close(mut native: NativeWindow) -> bool needs { ui.WindowHost } {
-    if native.handle == 0 { return true }
-    if ui.WindowHost.close(native.handle) != 0 { return false }
-    native.handle = 0
-    true
+pub fn NativeWindow.close(move native: NativeWindow) -> Result<(), NativeWindow> needs { ui.WindowHost } {
+    set_native_wakeup_host(native.wakeup, 0)
+    if native.handle != 0 && ui.WindowHost.close(native.handle) != 0 {
+        set_native_wakeup_host(native.wakeup, native.handle)
+        return .Err(move native)
+    }
+    let NativeWindow { wakeup, .. } = move native
+    wakeup.close()
+    .Ok(())
 }

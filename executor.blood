@@ -1,0 +1,486 @@
+namespace bloodui
+
+pub linear struct WakeupHandle {
+    priv shared: std.sync.Shared<std.sync.Mutex<WakeupState>>
+}
+
+priv struct WakeupState {
+    priv host: u64
+    priv count: u64 = 0
+    priv woken: bool = false
+    priv signal: std.sync.Shared<std.sync.WaitFlag>
+}
+
+pub fn WakeupHandle.headless() -> WakeupHandle { WakeupHandle.for_native(0) }
+
+pub fn WakeupHandle.for_native(handle: u64) -> WakeupHandle {
+    WakeupHandle { shared: std.sync.Shared.new_mutex(WakeupState {
+        host: handle, signal: std.sync.Shared.new(std.sync.WaitFlag.new()),
+    }) }
+}
+
+pub fn WakeupHandle.share(wakeup: WakeupHandle) -> WakeupHandle {
+    WakeupHandle { shared: wakeup.shared.share() }
+}
+
+priv fn release_flag(move flag: std.sync.Shared<std.sync.WaitFlag>) {
+    std.sync.Shared.release_with(move flag, std.sync.WaitFlag.close)
+}
+
+pub fn WakeupHandle.close(move wakeup: WakeupHandle) {
+    let WakeupHandle { shared } = move wakeup
+    std.sync.Shared.release_mutex_with(move shared) { move state =>
+        let WakeupState { signal, .. } = move state
+        release_flag(move signal)
+    }
+}
+
+priv fn release_wakeup(move wakeup: Option<WakeupHandle>) {
+    if move wakeup is .Some(handle) { handle.close() }
+}
+
+priv fn notify_wakeup(mut state: WakeupState) {
+    state.count = std.u64.saturating_add(state.count, 1)
+    state.woken = true
+    state.signal.with(std.sync.WaitFlag.notify_all)
+}
+
+pub fn WakeupHandle.wake(wakeup: WakeupHandle) {
+    wakeup.shared.with_mutex(notify_wakeup)
+}
+
+pub fn WakeupHandle.wake_native(wakeup: WakeupHandle) needs { ui.WindowHost } {
+    wakeup.shared.with_mutex { mut state =>
+        notify_wakeup(mut state)
+        if state.host != 0 {
+            let _ = ui.WindowHost.post_event(state.host, ui.engine.EV_TICK.to_u64(), 0, 0, 0)
+        }
+    }
+}
+
+priv fn set_native_wakeup_host(wakeup: WakeupHandle, host: u64) {
+    wakeup.shared.with_mutex { mut state => state.host = host }
+}
+
+pub fn WakeupHandle.take_woken(wakeup: WakeupHandle) -> bool {
+    wakeup.shared.with_mutex { mut state =>
+        if !state.woken { return false }
+        state.woken = false
+        release_flag(std.mem.replace(mut state.signal, std.sync.Shared.new(std.sync.WaitFlag.new())))
+        true
+    }
+}
+
+pub fn WakeupHandle.wake_count(wakeup: WakeupHandle) -> u64 {
+    wakeup.shared.with_mutex { state => state.count }
+}
+
+pub fn WakeupHandle.wait_timeout(wakeup: WakeupHandle, timeout_ns: u64) -> bool {
+    let signal = wakeup.shared.with_mutex { state => state.signal.share() }
+    defer release_flag(move signal)
+    signal.with { flag => flag.wait_timeout(timeout_ns) }
+}
+
+pub shareable extern service ExecutorWindowWake {
+    fn post(handle: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
+}
+
+priv fn signal_wakeup(wakeup: WakeupHandle) needs { ExecutorWindowWake } {
+    wakeup.shared.with_mutex { mut state =>
+        notify_wakeup(mut state)
+        if state.host != 0 {
+            let _ = ExecutorWindowWake.post(state.host, ui.engine.EV_TICK.to_u64(), 0, 0, 0)
+        }
+    }
+}
+
+pub linear struct Task<T> {
+    priv shared: std.sync.Shared<TaskCell<T>>
+}
+
+priv struct TaskCell<T> {
+    priv status: std.sync.Mutex<TaskStatus<T>>
+    priv finished: std.sync.WaitFlag
+}
+
+@derive(Copy)
+priv enum TaskStatus<T> { Pending, Ready { value: T }, Taken, Cancelled }
+
+priv fn new_task<T: std.Portable>() -> Task<T> {
+    Task { shared: std.sync.Shared.new(TaskCell {
+        status: std.sync.Mutex.new(TaskStatus<T>.Pending), finished: std.sync.WaitFlag.new(),
+    }) }
+}
+
+priv fn Task.share<T: std.Portable>(task: Task<T>) -> Task<T> {
+    Task { shared: task.shared.share() }
+}
+
+pub fn Task.detach<T: std.Portable>(move task: Task<T>) {
+    let Task { shared } = move task
+    std.sync.Shared.release_with(move shared) { move cell =>
+        let TaskCell { status, finished } = move cell
+        let _ = std.sync.Mutex.into_inner(move status)
+        finished.close()
+    }
+}
+
+priv fn mark_task_cancelled<T: std.Portable>(task: Task<T>) {
+    task.shared.with { cell =>
+        cell.status.with { mut status =>
+            if status is .Pending { status = .Cancelled }
+        }
+        cell.finished.notify_all()
+    }
+}
+
+pub fn Task.cancel<T: std.Portable>(move task: Task<T>) {
+    mark_task_cancelled(task)
+    task.detach()
+}
+
+pub fn Task.is_cancelled<T: std.Portable>(task: Task<T>) -> bool {
+    task.shared.with { cell => cell.status.with { status => status is .Cancelled } }
+}
+
+pub fn Task.is_ready<T: std.Portable>(task: Task<T>) -> bool {
+    task.shared.with { cell => cell.status.with { status => status is .Ready { .. } } }
+}
+
+pub fn Task.wait_timeout<T: std.Portable>(task: Task<T>, timeout_ns: u64) -> bool {
+    task.shared.with { cell => cell.finished.wait_timeout(timeout_ns) }
+}
+
+pub fn Task.try_take<T: std.Portable + std.Storable>(task: Task<T>) -> Option<T> {
+    task.shared.with { cell =>
+        cell.status.with { mut status =>
+            if !(status is .Ready { .. }) { return .None }
+            let previous = std.mem.replace(mut status, TaskStatus<T>.Taken)
+            match move previous {
+                .Ready { value } => .Some(move value)
+                _ => .None
+            }
+        }
+    }
+}
+
+pub fn Task.join<T: std.Portable + std.Storable>(move task: Task<T>) -> Option<T> {
+    defer task.detach()
+    while !task.wait_timeout(1000000000) {}
+    task.try_take()
+}
+
+priv fn Task.complete<T: std.Portable + std.Storable>(task: Task<T>, move value: T) -> bool {
+    let result = Option<T>.Some(move value)
+    let completed = task.shared.with { cell =>
+        cell.status.with { mut status =>
+            if !(status is .Pending) { return false }
+            let .Some(output) = std.mem.replace(mut result, .None) else { return false }
+            status = .Ready { value: move output }
+            true
+        }
+    }
+    task.shared.with { cell => cell.finished.notify_all() }
+    completed
+}
+
+@derive(Copy)
+pub struct Timer {
+    priv duration_ns: u64
+}
+
+pub fn timer(duration_ms: u64) -> Timer {
+    Timer { duration_ns: std.u64.saturating_mul(duration_ms, 1000000) }
+}
+
+@derive(Copy)
+priv enum ForegroundWork {
+    Callback { run: fn(mut App) -> () },
+    Owned { raw: u64, run: fn(mut App, u64) -> (), discard: fn(u64) -> () },
+    Timer,
+}
+
+priv fn discard_foreground(work: ForegroundWork) {
+    if work is .Owned { raw, discard, .. } { discard(raw) }
+}
+
+pub trait ForegroundJobState {
+    fn run(move job: Self, mut app: App)
+}
+
+priv fn run_owned_foreground<S: ForegroundJobState + std.Storable>(mut app: App, raw: u64) {
+    ForegroundJobState.run<S>(std.hot.box_into_inner<S>(raw), mut app)
+}
+
+priv struct ForegroundJob {
+    priv task: Task<()>
+    priv work: ForegroundWork
+    priv deadline: u64
+}
+
+pub linear struct ForegroundExecutor {
+    priv pending: Vec<ForegroundJob>
+    priv wakeup: Option<WakeupHandle> = .None
+    priv now: u64 = 0
+    priv last_native_now_ns: Option<u64> = .None
+    priv native_now_ns: Option<fn() -> u64> = .None
+}
+
+pub fn ForegroundExecutor.new() -> ForegroundExecutor {
+    ForegroundExecutor { pending: Vec.new_linear() }
+}
+
+pub fn ForegroundExecutor.close(move fg: ForegroundExecutor) {
+    let ForegroundExecutor { pending, wakeup, .. } = move fg
+    std.Vec.drain_with(move pending) { move job =>
+        let ForegroundJob { task, work, .. } = move job
+        task.cancel()
+        discard_foreground(work)
+    }
+    release_wakeup(move wakeup)
+}
+
+pub fn ForegroundExecutor.set_wakeup_handle(mut fg: ForegroundExecutor, wakeup: WakeupHandle) {
+    release_wakeup(std.mem.replace(mut fg.wakeup, .Some(wakeup.share())))
+    if fg.pending_count() > 0 { wakeup.wake() }
+}
+
+priv fn ForegroundExecutor.schedule(mut fg: ForegroundExecutor, move work: ForegroundWork, deadline: u64) -> Task<()> {
+    let task = new_task<()>()
+    fg.pending.push_linear(ForegroundJob { task: task.share(), work: move work, deadline })
+    if fg.wakeup is .Some(wakeup) { wakeup.wake() }
+    move task
+}
+
+pub fn ForegroundExecutor.spawn(mut fg: ForegroundExecutor, run: fn(mut App) -> ()) -> Task<()> {
+    fg.schedule(ForegroundWork.Callback { run }, 0)
+}
+
+pub fn ForegroundExecutor.spawn_with<S: ForegroundJobState + std.Storable>(
+    mut fg: ForegroundExecutor, move state: S,
+) -> Task<()> {
+    let raw = std.hot.box_new(move state)
+    let run: fn(mut App, u64) -> () = { mut app, boxed => run_owned_foreground<S>(mut app, boxed) }
+    let discard: fn(u64) -> () = { boxed => std.hot.box_drop<S>(boxed) }
+    fg.schedule(ForegroundWork.Owned { raw, run, discard }, 0)
+}
+
+pub fn ForegroundExecutor.timer(mut fg: ForegroundExecutor, delay: Timer) -> Task<()> {
+    refresh_native_clock(mut fg)
+    let deadline = std.u64.saturating_add(fg.now, delay.duration_ns)
+    fg.schedule(ForegroundWork.Timer, deadline)
+}
+
+pub fn ForegroundExecutor.pending_count(fg: ForegroundExecutor) -> u64 {
+    let count: u64 = 0
+    for job in fg.pending.view_linear() { if !job.task.is_cancelled() { count += 1 } }
+    count
+}
+
+priv fn take_ready(mut fg: ForegroundExecutor) -> Vec<ForegroundJob> {
+    let reversed: Vec<ForegroundJob> = Vec.new_linear()
+    while !fg.pending.is_empty_linear() {
+        let job = fg.pending.pop_linear() catch { std.NotFound => break }
+        reversed.push_linear(move job)
+    }
+    let ready: Vec<ForegroundJob> = Vec.new_linear()
+    while !reversed.is_empty_linear() {
+        let job = reversed.pop_linear() catch { std.NotFound => break }
+        if job.task.is_cancelled() {
+            let ForegroundJob { task, work, .. } = move job
+            task.detach()
+            discard_foreground(work)
+        } else if job.deadline > fg.now {
+            fg.pending.push_linear(move job)
+        } else {
+            ready.push_linear(move job)
+        }
+    }
+    std.Vec.drain_with(move reversed) { move job =>
+        let ForegroundJob { task, work, .. } = move job
+        task.cancel()
+        discard_foreground(work)
+    }
+    move ready
+}
+
+priv fn run_foreground(move ready: Vec<ForegroundJob>, mut app: App) -> u64 {
+    let completed: u64 = 0
+    std.Vec.drain_with(move ready) { move job =>
+        let ForegroundJob { task, work, .. } = move job
+        if !task.is_cancelled() {
+            match move work {
+                .Callback { run } => run(mut app),
+                .Owned { raw, run, .. } => run(mut app, raw),
+                .Timer => {},
+            }
+            if task.complete(()) { completed += 1 }
+        } else {
+            discard_foreground(work)
+        }
+        task.detach()
+    }
+    completed
+}
+
+pub fn ForegroundExecutor.run_until_parked(mut fg: ForegroundExecutor, mut app: App) -> u64 {
+    run_foreground(take_ready(mut fg), mut app)
+}
+
+pub fn ForegroundExecutor.advance_clock(mut fg: ForegroundExecutor, duration_ms: u64) {
+    advance_foreground_ns(mut fg, timer(duration_ms).duration_ns)
+}
+
+priv fn sync_foreground_native_clock(mut fg: ForegroundExecutor, now_ns: u64) {
+    if fg.last_native_now_ns is .Some(previous) {
+        if now_ns <= previous { return }
+        advance_foreground_ns(mut fg, now_ns - previous)
+    }
+    fg.last_native_now_ns = .Some(now_ns)
+}
+
+priv fn refresh_native_clock(mut fg: ForegroundExecutor) {
+    if fg.native_now_ns is .Some(now_ns) { sync_foreground_native_clock(mut fg, now_ns()) }
+}
+
+priv fn advance_foreground_ns(mut fg: ForegroundExecutor, duration_ns: u64) {
+    fg.now = std.u64.saturating_add(fg.now, duration_ns)
+}
+
+priv fn foreground_wait_ms(fg: ForegroundExecutor, wait_ms: u64) -> u64 {
+    let limit = wait_ms
+    for job in fg.pending.view_linear() {
+        if !job.task.is_cancelled() {
+            let remaining = std.u64.saturating_sub(job.deadline, fg.now)
+            let rounded = remaining / 1000000 + if remaining % 1000000 == 0 { 0 } else { 1 }
+            limit = std.num.min(limit, rounded)
+        }
+    }
+    limit
+}
+
+pub trait BackgroundJob<T> {
+    fn run(move job: Self) -> T
+}
+
+pub linear struct BackgroundExecutor {
+    priv permits: std.sync.Shared<std.sync.Semaphore>
+    priv wakeup: std.sync.Shared<std.sync.Mutex<Option<WakeupHandle>>>
+    priv threads: Vec<BackgroundThread>
+}
+
+priv struct BackgroundThread {
+    priv thread: std.sys.Thread<()>
+    priv timer: Option<Task<()>> = .None
+}
+
+priv struct BackgroundInput<J, T> {
+    priv job: J
+    priv task: Task<T>
+    priv permits: std.sync.Shared<std.sync.Semaphore>
+    priv wakeup: std.sync.Shared<std.sync.Mutex<Option<WakeupHandle>>>
+}
+
+priv struct TimerInput {
+    priv task: Task<()>
+    priv delay: u64
+    priv wakeup: std.sync.Shared<std.sync.Mutex<Option<WakeupHandle>>>
+}
+
+pub fn BackgroundExecutor.new(max_workers: u64 = 2) -> BackgroundExecutor {
+    BackgroundExecutor {
+        permits: std.sync.Shared.new(std.sync.Semaphore.new(std.num.max(1, max_workers))),
+        wakeup: std.sync.Shared.new_mutex(.None),
+        threads: Vec.new_linear(),
+    }
+}
+
+priv fn signal_background(wakeup: std.sync.Shared<std.sync.Mutex<Option<WakeupHandle>>>) needs { ExecutorWindowWake } {
+    wakeup.with_mutex { route => if route is .Some(handle) { signal_wakeup(handle) } }
+}
+
+priv fn run_background<T: std.Portable + std.Storable, J: BackgroundJob<T> + std.Portable>(move input: BackgroundInput<J, T>) -> () needs { ExecutorWindowWake } {
+    let BackgroundInput { job, task, permits, wakeup } = move input
+    defer task.detach()
+    defer std.sync.Shared.release(move permits)
+    defer std.sync.Shared.release_mutex_with(move wakeup, release_wakeup)
+    permits.with { semaphore => semaphore.acquire(1) }
+    defer permits.with { semaphore => semaphore.release(1) }
+    if !task.is_cancelled() && task.complete(BackgroundJob.run<J>(move job)) {
+        signal_background(wakeup)
+    }
+}
+
+priv fn run_timer(move input: TimerInput) -> () needs { ExecutorWindowWake } {
+    let TimerInput { task, delay, wakeup } = move input
+    defer task.detach()
+    defer std.sync.Shared.release_mutex_with(move wakeup, release_wakeup)
+    if !task.wait_timeout(delay) && task.complete(()) { signal_background(wakeup) }
+}
+
+priv fn BackgroundThread.join(move entry: BackgroundThread) {
+    let BackgroundThread { thread, timer } = move entry
+    thread.join()
+    if move timer is .Some(task) { task.detach() }
+}
+
+priv fn BackgroundExecutor.reap(mut bg: BackgroundExecutor) {
+    let index: u64 = 0
+    while index < bg.threads.len_linear() {
+        if bg.threads.view_linear()[index].thread.is_finished() {
+            let entry = bg.threads.swap_remove(index) catch { std.NotFound => break }
+            entry.join()
+        } else {
+            index += 1
+        }
+    }
+}
+
+pub fn BackgroundExecutor.spawn<T: std.Portable + std.Storable, J: BackgroundJob<T> + std.Portable>(
+    mut bg: BackgroundExecutor, move job: J,
+) -> Task<T> needs { std.sys.Threads, ExecutorWindowWake } {
+    bg.reap()
+    let task = new_task<T>()
+    let input = BackgroundInput { job: move job, task: task.share(), permits: bg.permits.share(), wakeup: bg.wakeup.share() }
+    match move std.sys.Thread.spawn(move input, { move input => run_background<T, J>(move input) }) {
+        .Ok(thread) => bg.threads.push_linear(BackgroundThread { thread: move thread }),
+        .Err(error) => {
+            let BackgroundInput { task: worker, permits, wakeup, .. } = move error.arg
+            worker.cancel()
+            std.sync.Shared.release(move permits)
+            std.sync.Shared.release_mutex_with(move wakeup, release_wakeup)
+        }
+    }
+    move task
+}
+
+pub fn BackgroundExecutor.timer(mut bg: BackgroundExecutor, delay: Timer) -> Task<()> needs { std.sys.Threads, ExecutorWindowWake } {
+    bg.reap()
+    let task = new_task<()>()
+    let input = TimerInput { task: task.share(), delay: delay.duration_ns, wakeup: bg.wakeup.share() }
+    match move std.sys.Thread.spawn(move input, { move input => run_timer(move input) }) {
+        .Ok(thread) => bg.threads.push_linear(BackgroundThread { thread: move thread, timer: .Some(task.share()) }),
+        .Err(error) => {
+            let TimerInput { task: worker, wakeup, .. } = move error.arg
+            worker.cancel()
+            std.sync.Shared.release_mutex_with(move wakeup, release_wakeup)
+        }
+    }
+    move task
+}
+
+pub fn BackgroundExecutor.set_wakeup_handle(bg: BackgroundExecutor, wakeup: WakeupHandle) {
+    bg.wakeup.with_mutex { mut route =>
+        release_wakeup(std.mem.replace(mut route, .Some(wakeup.share())))
+    }
+}
+
+pub fn BackgroundExecutor.close(move bg: BackgroundExecutor) {
+    let BackgroundExecutor { permits, wakeup, threads } = move bg
+    for entry in threads.view_linear() {
+        if entry.timer is .Some(task) { mark_task_cancelled(task) }
+    }
+    std.Vec.drain_with(move threads) { move entry => entry.join() }
+    std.sync.Shared.release(move permits)
+    std.sync.Shared.release_mutex_with(move wakeup, release_wakeup)
+}
