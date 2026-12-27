@@ -33,7 +33,7 @@ pub fn Args.parse(argv: Vec<str>) -> Args {
         } else if a == "-f" || a == "--force" {
             args.force = true
         } else if a == "--cwd" || a == "--registry" || a == "--dir" || a == "--namespace" {
-            if i >= argv.len() {
+            if i >= argv.len() || argv[i].starts_with("-") {
                 args.error = "${a} needs a value"
                 return args
             }

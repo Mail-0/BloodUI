@@ -70,6 +70,7 @@ test "args parse commands, items and options" {
     assert args.cwd == "/tmp/x"
     assert args.r#namespace == "app.kit"
     assert Args.parse(["--registry"]).error == "--registry needs a value"
+    assert Args.parse(["add", "theme", "--namespace", "--dry-run"]).error == "--namespace needs a value"
     assert Args.parse(["--nope"]).error == "unknown option --nope"
     assert Args.parse(["--version"]).command == "version"
 }
