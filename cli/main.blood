@@ -134,12 +134,13 @@ priv fn add(args: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio
             .Overwritten => say("overwrote ${file.path}")?
             .Unchanged => say("unchanged ${file.path}")?
             .Skipped => {
-                say("skipped ${file.path}: it has local changes, pass --overwrite to replace it")?
+                say("skipped ${file.path}: it differs from the registry, pass --overwrite to replace it")?
                 skipped += 1
             }
         }
     }
-    if skipped > 0 && !read_manifest(args.cwd).contains("\"bloodui\"") { say(dependency_hint())? }
+    if skipped > 0 { say("${skipped} file(s) skipped")? }
+    if !args.dry_run && !read_manifest(args.cwd).contains("\"bloodui\"") { say(dependency_hint())? }
     0
 }
 

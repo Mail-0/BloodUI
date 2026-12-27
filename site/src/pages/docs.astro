@@ -88,7 +88,7 @@ blood-ui add @blood-ui/theme ./local/item.json https://example.com/r/chart.json`
 
   <h2>Add components</h2>
   <Code code={add} lang="sh" theme="github-dark-default" />
-  <p>Registry dependencies are installed first. Files you've edited are never replaced unless you pass <code>--overwrite</code>. Every <code>bloodui.kit</code> reference is rewritten to your namespace on the way in.</p>
+  <p>Registry dependencies are installed first. A file that differs from the registry version, whether you edited it or the registry changed, is skipped unless you pass <code>--overwrite</code>. Every <code>bloodui.kit</code> reference is rewritten to your namespace on the way in.</p>
   <Code code={use} lang="rust" theme="github-dark-default" />
 
   <h2>Commands</h2>
