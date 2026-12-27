@@ -1,0 +1,69 @@
+---
+import { Code } from "astro:components";
+import Base from "../layouts/Base.astro";
+
+const repo = "https://github.com/Mail-0/blood-stack";
+const layout = `app/actors/<name>.blood     one Rivet actor per file
+app/routes/<name>.blood     one page per file, index is "/"
+app/middleware.blood        auth
+app/env.blood               server env schema
+app/db/migrations/*.sql     actor SQLite migrations`;
+const actor = `namespace actors.counter
+
+@derive(std.Json)
+pub struct State { pub count: i64 }
+
+pub fn init() -> State { State { count: 0 } }
+
+pub fn handle(mut ctx: stack.Context<State>, action: str) -> bool {
+    match action {
+        "increment" => ctx.state.count += 1
+        _ => return false
+    }
+    true
+}`;
+const commands = `bun install
+bun run dev      # local Rivet engine and host on http://127.0.0.1:8787
+bun run build    # wasm bundles and the native binary
+bun run test     # Blood tests and end-to-end tests
+STACK_URL=http://127.0.0.1:8787 ./gen/native`;
+---
+<Base title="Blood Stack: full-stack framework for Bloodlang" description="File-based routes and actors, Rivet actors running Blood as wasm, and one BloodUI view on web and native.">
+  <h1>Blood Stack</h1>
+  <p>A full-stack framework for <a href="https://blood-lang.org">Bloodlang</a>. Write actors and routes in Blood, run the backend as wasm inside Rivet actors, and render the same BloodUI view on web and native. Source: <a href={repo}>github.com/Mail-0/blood-stack</a>.</p>
+  <p>It's at Phase 0: a working spike for local development, not a finished framework.</p>
+
+  <h2>File-based app</h2>
+  <Code code={layout} lang="text" theme="github-dark-default" />
+
+  <h2>Actors are plain Blood</h2>
+  <p>An actor takes state and an action and returns new state. It compiles to wasm with no imports, and the host applies any database writes it asks for.</p>
+  <Code code={actor} lang="rust" theme="github-dark-default" />
+
+  <h2>One view, web and native</h2>
+  <p>A route exports <code>view(state)</code>, which returns a <code>bloodui.Div</code>. Native draws it in a BloodUI window. Web runs the same view as wasm and paints its rectangles and text on a canvas. Both talk to the same actor, and changes are pushed to live clients.</p>
+
+  <h2>Full-stack primitives</h2>
+  <table>
+    <thead><tr><th>Primitive</th><th>Today</th><th>Not yet</th></tr></thead>
+    <tbody>
+      <tr><td>state</td><td>Durable per actor key, survives restarts</td><td></td></tr>
+      <tr><td>db</td><td>Parameterized writes to the actor's SQLite, with migrations</td><td>Reads, typed rows</td></tr>
+      <tr><td>auth</td><td>One shared bearer token checked in middleware, anonymous if unset</td><td>Sessions, users, roles</td></tr>
+      <tr><td>secrets and env</td><td>Declared keys, injected server side as strings</td><td>Secret store, other types</td></tr>
+      <tr><td>context</td><td><code>ctx.auth</code>, <code>ctx.env</code>, <code>ctx.key</code>, <code>ctx.state</code>, <code>ctx.db</code></td><td>Actor-to-actor calls</td></tr>
+    </tbody>
+  </table>
+
+  <h2>CLI</h2>
+  <p>You need Blood 0.0.25, bun, Docker and <code>wasm-ld</code>. A native window on Linux also needs clang 19 or newer and wgpu-native v29.</p>
+  <Code code={commands} lang="sh" theme="github-dark-default" />
+
+  <h2>Current limits</h2>
+  <ul>
+    <li>Local development only. There's no deploy command or file watching.</li>
+    <li>State and database writes aren't committed atomically.</li>
+    <li>Web rendering has no accessibility, IME, images or resize.</li>
+    <li>Actions are strings with no payload.</li>
+  </ul>
+</Base>

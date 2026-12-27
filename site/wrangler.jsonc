@@ -2,6 +2,8 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "blood-ui",
   "compatibility_date": "2026-12-01",
+  "routes": [{ "pattern": "blood-ui.com", "custom_domain": true }],
+  "workers_dev": true,
   "assets": {
     "directory": "./dist",
     "not_found_handling": "404-page"
