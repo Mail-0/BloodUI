@@ -168,6 +168,7 @@ STACK_URL=http://127.0.0.1:8787 STACK_ROUTE=/ ./gen/native`;
   <p>Each file in <code>app/routes/</code> exports <code>view(mut cx)</code> and <code>keymap(key, actor_key)</code>. Native renders the route in a BloodUI window, and web runs it as wasm on a canvas with browser history. <code>stack.navigate(mut app, "/audit")</code> works on both.</p>
 
   <h2>Full-stack primitives</h2>
+  <div style="overflow-x: auto" role="region" aria-label="Full-stack primitives" tabindex="0">
   <table>
     <thead><tr><th>Primitive</th><th>Today</th><th>Not yet</th></tr></thead>
     <tbody>
@@ -184,6 +185,7 @@ STACK_URL=http://127.0.0.1:8787 STACK_ROUTE=/ ./gen/native`;
       <tr><td>dev &amp; diagnostics</td><td>File watching with automatic rebuild/restart, structured JSON diagnostics across compiler, wasm, and host</td><td>Production deploy command</td></tr>
     </tbody>
   </table>
+  </div>
 
   <h2>CLI</h2>
   <p>You need Blood 0.0.25, bun, Docker and <code>wasm-ld</code>. A native window on Linux also needs clang 19 or newer and wgpu-native v29.</p>
