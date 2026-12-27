@@ -94,8 +94,12 @@ pub fn dependency_hint() -> str {
     std.text.join(lines, "\n")
 }
 
+pub fn default_config(manifest: str) -> Config {
+    Config { dir: default_dir(manifest), r#namespace: default_namespace(package_name(manifest)) }
+}
+
 pub fn effective_config(args: Args) -> Config needs { std.sys.Fs } fails { CliError } {
-    let config = Config.load(args.cwd)? ?? Config { r#namespace: default_namespace(package_name(read_manifest(args.cwd))) }
+    let config = Config.load(args.cwd)? ?? default_config(read_manifest(args.cwd))
     if !args.registry.is_empty() { config.registry = args.registry.clone() }
     if !args.dir.is_empty() { config.dir = args.dir.clone() }
     if !args.r#namespace.is_empty() { config.r#namespace = args.r#namespace.clone() }
@@ -109,7 +113,7 @@ priv fn init(args: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { CliEr
     if (std.sys.Fs.exists(path) ?? false) && !args.force { fail CliError { message: "${config_file()} already exists; pass --force to replace it" } }
     let config = Config {
         registry: if args.registry.is_empty() { canonical_registry() } else { args.registry.clone() }
-        dir: if args.dir.is_empty() { "ui" } else { args.dir.clone() }
+        dir: if args.dir.is_empty() { default_dir(manifest) } else { args.dir.clone() }
         r#namespace: if args.r#namespace.is_empty() { default_namespace(package_name(manifest)) } else { args.r#namespace.clone() }
     }
     config.save(args.cwd)?

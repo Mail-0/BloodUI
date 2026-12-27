@@ -30,6 +30,8 @@ test "namespace rewrite renames the declaration and qualified references" {
 test "default namespace comes from the package name" {
     assert package_name("Package {\n    name: \"demo\"\n}\n") == "demo"
     assert package_name("Package {}") == ""
+    assert default_dir("Package {\n    name: \"demo\"\n    src: \"src\"\n}\n") == "src/ui"
+    assert default_dir("Package {\n    name: \"demo\"\n}\n") == "ui"
     assert default_namespace("demo") == "demo.ui"
     assert default_namespace("my-app") == "ui"
     assert default_namespace("") == "ui"

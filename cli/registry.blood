@@ -92,8 +92,15 @@ pub fn rewrite_namespace(content: str, target_ns: str) -> str {
     out
 }
 
-pub fn package_name(manifest: str) -> str {
-    let marker = "name: \""
+pub fn package_name(manifest: str) -> str { manifest_field(manifest, "name") }
+
+pub fn default_dir(manifest: str) -> str {
+    let src = manifest_field(manifest, "src")
+    if src.is_empty() || src == "." { "ui" } else { "${src}/ui" }
+}
+
+pub fn manifest_field(manifest: str, field: str) -> str {
+    let marker = "${field}: \""
     let found = try manifest.find(marker)
     let .Ok(start) = found else { return "" }
     let from = start + marker.len()
