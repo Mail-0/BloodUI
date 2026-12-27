@@ -15,7 +15,7 @@ It provides both a native window host (backed by Blood's `ui.WindowHost`) and a 
 | `scroll.blood`, `elements_extra.blood` | Scroll state, virtual lists, custom scene drawing, sprites, anchored children, and overlays |
 | `os_integration.blood` | Clipboard, drag-and-drop, menu, IME, and accessibility data and state |
 | `registry/`, `cli/`, `site/` | Copy-in `.blood` UI kit components (`bloodui.kit`), native `blood-ui` CLI, and static Astro docs/registry site |
-| `c_abi.blood`, `crates/gpui-compat/` | C ABI for the BloodUI engine and a Rust compatibility crate for the core GPUI application API |
+| `c_abi/`, `crates/gpui-compat/` | C ABI for the BloodUI engine and a Rust compatibility crate for the core GPUI application API |
 
 ## Use BloodUI in a Rust GPUI app
 

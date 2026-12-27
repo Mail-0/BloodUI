@@ -23,7 +23,7 @@ Rust owns application state, closures, listener routing, key bindings and future
 From the BloodUI root, generate the shared library and C header:
 
 ```sh
-blood build . --emit cdylib --emit-header bloodui_compat.h -o libbloodui_compat.so
+blood build bloodui.c_abi --emit cdylib --emit-header bloodui_compat.h -o libbloodui_compat.so
 ```
 
 Use a `.dylib` suffix on macOS. The generated header has the exact declarations and pointer aliasing rules. Call `blood_thread_enter` before using the engine and `blood_thread_leave` after freeing it. Keep engine and window handles on their creating thread; use the UI main thread for native windows. A zero handle or a false result is failure; check `blood_last_trap_code()` immediately after a call to distinguish a Blood trap from a regular error.

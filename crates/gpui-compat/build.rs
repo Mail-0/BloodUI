@@ -6,7 +6,10 @@ fn main() {
     println!("cargo:rerun-if-env-changed=HOME");
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let root = manifest.join("../..");
-    for entry in fs::read_dir(&root).expect("read BloodUI package directory") {
+    let entries = [root.clone(), root.join("c_abi")]
+        .into_iter()
+        .flat_map(|dir| fs::read_dir(dir).expect("read BloodUI package directory"));
+    for entry in entries {
         let path = entry.unwrap().path();
         if path.file_name().is_some_and(|name| {
             let name = name.to_string_lossy();
@@ -52,7 +55,7 @@ fn main() {
     }
     let output = command
         .current_dir(root)
-        .args(["build", ".", "--emit", "cdylib", "--emit-header"])
+        .args(["build", "bloodui.c_abi", "--emit", "cdylib", "--emit-header"])
         .arg(out.join("bloodui_compat.h"))
         .arg("-o")
         .arg(out.join(library_name))
