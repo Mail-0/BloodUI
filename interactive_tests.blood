@@ -25,7 +25,7 @@ priv fn element_action(mut app: App, mut action: ActionDispatch, _: FocusId) {
 }
 
 priv fn styled_button(handle: FocusHandle) -> Div {
-    div().size(.Px(40.0), .Px(30.0)).bg(rgb(0x111111)).cursor_pointer()
+    div().id(ElementId.new("styled-button")).size(.Px(40.0), .Px(30.0)).bg(rgb(0x111111)).cursor_pointer()
         .hover { move style => style.bg(rgb(0x222222)) }
         .active { move style => style.bg(rgb(0x333333)) }
         .focus { move style => style.rounded_md().border_1().border_color(rgb(0x444444)) }
@@ -100,4 +100,17 @@ test "hover-only child does not intercept its parent's click" {
     let up = window.dispatch_mouse(.Up(MouseUpEvent { position, button: .Left }), mut app)
     assert up.handled && up.element == .Some(ElementId.new("parent"))
     assert app.get_global<ElementEvents>()?.clicks == 1
+}
+
+test "redraw cancels an unnamed press rather than clicking a replacement at the same index" {
+    let app = App.new()
+    defer app.close()
+    app.set_global(ElementEvents {})?
+    let window = Window.new(WindowId { value: 0 }, window_options(100.0, 100.0))?
+    let position = point(px(5.0), px(5.0))
+    let _ = window.render(div().size_full().on_mouse_down(element_down))?
+    let _ = window.dispatch_mouse(.Down(MouseDownEvent { position, button: .Left }), mut app)
+    let _ = window.render(div().size_full().on_click(element_click))?
+    assert !window.dispatch_mouse(.Up(MouseUpEvent { position, button: .Left }), mut app).handled
+    assert app.get_global<ElementEvents>()?.clicks == 0
 }

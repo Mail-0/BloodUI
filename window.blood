@@ -302,7 +302,8 @@ priv fn update_hovered(mut window: Window, position: Point<Pixels>) {
 
 priv fn update_hitboxes(mut window: Window, hitboxes: Vec<Hitbox>) {
     if window.pressed is .Some(id) {
-        if id.value >= hitboxes.len() || window.hitboxes[id.value].element_id != hitboxes[id.value].element_id {
+        if id.value >= hitboxes.len() || window.hitboxes[id.value].element_id.is_none() ||
+            window.hitboxes[id.value].element_id != hitboxes[id.value].element_id {
             window.pressed = .None
         }
     }
