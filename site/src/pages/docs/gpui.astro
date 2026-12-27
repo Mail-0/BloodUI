@@ -83,7 +83,7 @@ blood test`;
   <p>The <a href={`${repo}/gpui_conformance_tests.blood`}>conformance suite</a> ports GPUI example flows: hello world and counter, fitted images and SVGs, virtualized scrolling, grapheme editing and IME, drops, async updates, and multi-window input. It also exercises native frame compilation and event translation with a synthetic handle, without opening a desktop surface. Run the focused suite or all BloodUI tests from the repository root:</p>
   <Code code={conformance} lang="sh" theme="github-dark-default" />
   <p>This matrix describes Bloodlang behavior and the <a href={pinnedUi}>pinned upstream <code>pkg/ui</code> host</a>, not the Rust crate's API coverage.</p>
-  <div class="table-wrap">
+  <div class="table-wrap" tabindex="0" role="region" aria-label="GPUI parity matrix">
     <table>
       <thead><tr><th scope="col">Area</th><th scope="col">What works</th><th scope="col">Differences and limits</th></tr></thead>
       <tbody>
