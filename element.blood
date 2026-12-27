@@ -209,7 +209,7 @@ priv fn request_element(move element: AnyElement, mut tree: LayoutTree, mut syst
                 let leaf_layout = if has_outer_style { style.layout.clone() } else { entry.layout_style.clone() }
                 let zero_edges = Edges { top: Length.Px(0.0), right: Length.Px(0.0), bottom: Length.Px(0.0), left: Length.Px(0.0) }
                 leaf_layout.padding = zero_edges
-                leaf_layout.border = zero_edges
+                if !leaf_layout.rare.is_empty() { leaf_layout.rare[0].border = zero_edges }
                 let es = entry.bounds.size()
                 let intrinsic = size(es.width.value, es.height.value)
                 let layout_id = tree.add_measured_leaf(leaf_layout, intrinsic, intrinsic)
@@ -407,7 +407,7 @@ pub fn ElementLayout.prepaint(move element: ElementLayout, tree: LayoutTree, win
     let viewport = Bounds.new(point(px(0.0), px(0.0)), window.viewport_size())
     let hitboxes: Vec<Hitbox> = []
     let placement = PaintPlacement { clip: viewport, viewport, translation: point(px(0.0), px(0.0)) }
-    let system = window.text_system.clone()
+    let system = window.ui.text_system.clone()
     let root = prepare_node(move element, tree, placement, rgb(0x000000), 1.0, mut hitboxes, mut system, true) catch {
         ElementError.NotLaidOut => fail .NotLaidOut
         LayoutError.MissingNode | LayoutError.InvalidChild | LayoutError.Cycle | LayoutError.DuplicateChild | LayoutError.AlreadyParented => fail .NotLaidOut
@@ -683,7 +683,7 @@ priv fn request_div_arena(
     move div: Div, mut tree: LayoutTree, mut arena: RenderArena, mut scratch: Vec<LayoutId>,
     mut system: TextSystem, cache: ViewCache
 ) -> LayoutId fails { LayoutError } {
-    let Div { element_id, style, contents } = move div
+    let Div { element_id, style, contents, .. } = move div
     let Style { layout, background, text_color, border_color, corner_radius, shadows, opacity, cursor } = move style
     let display = layout.display
     let overflow = layout.overflow
@@ -769,7 +769,7 @@ priv fn request_into_arena(
                 let overflow = leaf_layout.overflow
                 let zero_edges = Edges { top: Length.Px(0.0), right: Length.Px(0.0), bottom: Length.Px(0.0), left: Length.Px(0.0) }
                 leaf_layout.padding = zero_edges
-                leaf_layout.border = zero_edges
+                if !leaf_layout.rare.is_empty() { leaf_layout.rare[0].border = zero_edges }
                 let es = entry.bounds.size()
                 let intrinsic = size(es.width.value, es.height.value)
                 let layout_id = tree.add_measured_leaf(move leaf_layout, intrinsic, intrinsic)
@@ -779,7 +779,7 @@ priv fn request_into_arena(
             if !child.is_empty() {
                 let inner = child.pop() ?? .Div(div())
                 let layout_id = request_into_arena(move inner, mut tree, mut arena, mut scratch, mut system, cache)?
-                let recorded_layout = if has_outer_style { move style.layout } else { tree.nodes[layout_id.value].style.clone() }
+                let recorded_layout = if has_outer_style { move style.layout } else { layout_node_style(tree, layout_id) }
                 set_arena_cache_info(mut arena, layout_id.value, .Miss { key, version, layout_style: move recorded_layout })
                 return layout_id
             }
@@ -840,7 +840,7 @@ priv fn render_arena_node(
                     let sub_scratch: Vec<LayoutId> = []
                     let empty_cache = ViewCache.new()
                     let sub_root = request_into_arena(move inner, mut sub_tree, mut sub_arena, mut sub_scratch, mut system, empty_cache)?
-                    let recorded_layout = sub_tree.nodes[sub_root.value].style.clone()
+                    let recorded_layout = layout_node_style(sub_tree, sub_root)
                     let _ = sub_tree.compute_layout(sub_root, size<AvailableSpace>(.Definite(extent.width.value), .Definite(extent.height.value)))?
                     set_arena_cache_info(mut sub_arena, sub_root.value, .Miss { key, version, layout_style: move recorded_layout })
                     let sub_placement = PaintPlacement { clip, viewport: placement.viewport, translation: bounds.origin() }
@@ -942,12 +942,12 @@ priv fn render_arena_node(
         }
     }
     if child_clip is .Some(next_clip) {
-        let child_start = tree.nodes[id.value].children_start.to_u64()
-        let child_count = tree.nodes[id.value].children_len.to_u64()
         let child_placement = PaintPlacement { clip: next_clip, viewport: placement.viewport, translation }
-        for ci in 0..child_count {
-            let child_id = tree.child_pool[child_start + ci]
+        let child_cursor = tree.nodes[id.value].first_child
+        while child_cursor != LAYOUT_NONE {
+            let child_id = LayoutId { value: child_cursor.to_u64() }
             render_arena_node(child_id, tree, mut arena, child_placement, text_color, opacity, mut hitboxes, mut commands, mut scene, atlas, mut cache, mut system)?
+            child_cursor = tree.nodes[child_cursor.to_u64()].next_sibling
         }
     }
     if paint_clip.is_some() {
@@ -956,26 +956,227 @@ priv fn render_arena_node(
     }
 }
 
-pub fn Window.render<E: IntoElement>(mut window: Window, move element: E) -> PaintFrame fails { LayoutError, ElementError } {
-    window.layout_tree.clear()
-    window.render_arena.clear()
-    window.child_scratch.clear()
-    let root_id = request_into_arena(element.into_element(), mut window.layout_tree, mut window.render_arena, mut window.child_scratch, mut window.text_system, window.view_cache)?
+pub struct Ui {
+    priv tree: LayoutTree
+    priv arena: RenderArena
+    priv text_system: TextSystem
+    priv view_cache: ViewCache
+}
+
+@derive(Copy, Eq)
+pub struct UiNode { pub value: u32 }
+
+pub trait IntoUi {
+    fn into_ui(move item: Self, mut ui: Ui) -> UiNode
+}
+
+impl IntoUi for UiNode {
+    fn into_ui(move item: Self, mut ui: Ui) -> UiNode { item }
+}
+
+pub fn Ui.is_cached(ui: Ui, key: str, version: u64) -> bool {
+    ui.view_cache.is_cached(key, version)
+}
+
+pub fn Ui.cached_miss(mut ui: Ui, move key: str, version: u64, node: UiNode) -> UiNode {
+    let layout_id = LayoutId { value: node.value.to_u64() }
+    let recorded_layout = layout_node_style(ui.tree, layout_id)
+    set_arena_cache_info(mut ui.arena, layout_id.value, .Miss { key, version, layout_style: move recorded_layout })
+    node
+}
+
+pub fn Ui.cached_hit(mut ui: Ui, move key: str, version: u64, move style: Style) -> UiNode {
+    if view_cache_lookup_prev(ui.view_cache, key, version) is .Some(entry) {
+        let Style { layout, background, text_color, border_color, corner_radius, shadows, opacity, cursor } = move style
+        let display = layout.display
+        let overflow = layout.overflow
+        let zero_edges = Edges { top: Length.Px(0.0), right: Length.Px(0.0), bottom: Length.Px(0.0), left: Length.Px(0.0) }
+        layout.padding = zero_edges
+        if !layout.rare.is_empty() { layout.rare[0].border = zero_edges }
+        let es = entry.bounds.size()
+        let intrinsic = size(es.width.value, es.height.value)
+        let layout_id = ui.tree.add_measured_leaf(move layout, intrinsic, intrinsic)
+        push_arena_node(mut ui.arena, display, overflow, cursor, background, text_color, border_color, corner_radius, opacity, ARENA_NONE, ARENA_NONE, .None, move shadows, .None, .None, [.Hit { key, version, entry, fallback: [] }])
+        return UiNode { value: layout_id.value.to_u32() }
+    }
+    let Style { layout, background, text_color, border_color, corner_radius, shadows, opacity, cursor } = move style
+    let display = layout.display
+    let overflow = layout.overflow
+    let layout_id = ui.tree.add_leaf(move layout)
+    push_arena_node(mut ui.arena, display, overflow, cursor, background, text_color, border_color, corner_radius, opacity, ARENA_NONE, ARENA_NONE, .None, move shadows, .None, .None, [])
+    UiNode { value: layout_id.value.to_u32() }
+}
+
+impl IntoUi for Div {
+    fn into_ui(move item: Self, mut ui: Ui) -> UiNode {
+        let Div { element_id, style, contents, first_child, last_child, child_count } = move item
+        for child in move contents {
+            let cid = child.into_ui(mut ui).value
+            if first_child == LAYOUT_NONE {
+                first_child = cid
+            } else {
+                ui.tree.nodes[last_child.to_u64()].next_sibling = cid
+            }
+            last_child = cid
+            child_count += 1
+        }
+        let Style { layout, background, text_color, border_color, corner_radius, shadows, opacity, cursor } = move style
+        let display = layout.display
+        let overflow = layout.overflow
+        let layout_id = layout_add_node_linked(mut ui.tree, move layout, first_child, last_child, child_count)
+        push_arena_node(mut ui.arena, display, overflow, cursor, background, text_color, border_color, corner_radius, opacity, ARENA_NONE, ARENA_NONE, move element_id, move shadows, .None, .None, [])
+        UiNode { value: layout_id.value.to_u32() }
+    }
+}
+
+impl IntoUi for AnyElement {
+    fn into_ui(move item: Self, mut ui: Ui) -> UiNode {
+        match move item {
+            .Div(div) => div.into_ui(mut ui)
+            .Text(text) => text.into_ui(mut ui)
+            .Canvas(canvas) => canvas.into_ui(mut ui)
+            .Img(image) => image.into_ui(mut ui)
+            .Svg(svg) => svg.into_ui(mut ui)
+            .Anchored(anchored) => anchored.into_ui(mut ui)
+            .Cached(cached_el) => {
+                let CachedElement { key, version, style, has_outer_style, child } = move cached_el
+                if view_cache_lookup_prev(ui.view_cache, key, version) is .Some(entry) {
+                    let outer_style = if has_outer_style { style } else { Style { layout: entry.layout_style.clone() } }
+                    let Style { layout, background, text_color, border_color, corner_radius, shadows, opacity, cursor } = move outer_style
+                    let display = layout.display
+                    let overflow = layout.overflow
+                    let zero_edges = Edges { top: Length.Px(0.0), right: Length.Px(0.0), bottom: Length.Px(0.0), left: Length.Px(0.0) }
+                    layout.padding = zero_edges
+                    if !layout.rare.is_empty() { layout.rare[0].border = zero_edges }
+                    let es = entry.bounds.size()
+                    let intrinsic = size(es.width.value, es.height.value)
+                    let layout_id = ui.tree.add_measured_leaf(move layout, intrinsic, intrinsic)
+                    push_arena_node(mut ui.arena, display, overflow, cursor, background, text_color, border_color, corner_radius, opacity, ARENA_NONE, ARENA_NONE, .None, move shadows, .None, .None, [.Hit { key, version, entry, fallback: move child }])
+                    return UiNode { value: layout_id.value.to_u32() }
+                }
+                for inner in move child {
+                    let inner_node = inner.into_ui(mut ui)
+                    if has_outer_style {
+                        let w = Div { element_id: .None, style, contents: [], first_child: inner_node.value, last_child: inner_node.value, child_count: 1 }.into_ui(mut ui)
+                        return ui.cached_miss(key, version, w)
+                    }
+                    return ui.cached_miss(key, version, inner_node)
+                }
+                let empty = Div { element_id: .None, style, contents: [], first_child: LAYOUT_NONE, last_child: LAYOUT_NONE, child_count: 0 }.into_ui(mut ui)
+                ui.cached_miss(key, version, empty)
+            }
+        }
+    }
+}
+
+impl IntoUi for TextElement {
+    fn into_ui(move item: Self, mut ui: Ui) -> UiNode {
+        let TextElement { content, element_id, style, font, font_size, underline } = move item
+        let Style { layout, background, text_color, border_color, corner_radius, shadows, opacity, cursor } = move style
+        let display = layout.display
+        let overflow = layout.overflow
+        if !content.is_empty() && !content.contains("\n") && ui.text_system.hook.is_none() && !ui.text_system.fonts.is_empty() && ui.text_system.line_cache.len() < LINE_CACHE_MAX_ENTRIES {
+            if shape_single_run_cached(mut ui.text_system, move content, font, font_size, underline) is .Some(hit) {
+                let layout_id = ui.tree.add_measured_leaf(move layout, size(hit.min_width, hit.height), size(hit.max_width, hit.height))
+                push_arena_node(mut ui.arena, display, overflow, cursor, background, text_color, border_color, corner_radius, opacity, hit.line_id, ARENA_NONE, move element_id, move shadows, .None, .None, [])
+                return UiNode { value: layout_id.value.to_u32() }
+            }
+            let layout_id = ui.tree.add_leaf(move layout)
+            push_arena_node(mut ui.arena, display, overflow, cursor, background, text_color, border_color, corner_radius, opacity, ARENA_NONE, ARENA_NONE, move element_id, move shadows, .None, .None, [])
+            return UiNode { value: layout_id.value.to_u32() }
+        }
+        let (shaped, min, max) = shape_element_text(move content, font, font_size, underline, mut ui.text_system)
+        let layout_id = ui.tree.add_measured_leaf(move layout, min, max)
+        let text_idx = ui.arena.texts.len().to_u32()
+        ui.arena.texts.push(move shaped)
+        push_arena_node(mut ui.arena, display, overflow, cursor, background, text_color, border_color, corner_radius, opacity, ARENA_NONE, text_idx, move element_id, move shadows, .None, .None, [])
+        UiNode { value: layout_id.value.to_u32() }
+    }
+}
+
+impl IntoUi for Canvas {
+    fn into_ui(move item: Self, mut ui: Ui) -> UiNode {
+        let Canvas { style, callback, .. } = move item
+        let Style { layout, background, text_color, border_color, corner_radius, shadows, opacity, cursor } = move style
+        let display = layout.display
+        let overflow = layout.overflow
+        let layout_id = ui.tree.add_leaf(move layout)
+        push_arena_node(mut ui.arena, display, overflow, cursor, background, text_color, border_color, corner_radius, opacity, ARENA_NONE, ARENA_NONE, .None, move shadows, .Some(.Canvas(callback)), .None, [])
+        UiNode { value: layout_id.value.to_u32() }
+    }
+}
+
+impl IntoUi for Img {
+    fn into_ui(move item: Self, mut ui: Ui) -> UiNode {
+        let SpriteElement { source_key, fit, tint, style } = move item.sprite
+        let Style { layout, background, text_color, border_color, corner_radius, shadows, opacity, cursor } = move style
+        let display = layout.display
+        let overflow = layout.overflow
+        let layout_id = ui.tree.add_leaf(move layout)
+        push_arena_node(mut ui.arena, display, overflow, cursor, background, text_color, border_color, corner_radius, opacity, ARENA_NONE, ARENA_NONE, .None, move shadows, .Some(.Sprite { source_key, fit, tint, monochrome: false }), .None, [])
+        UiNode { value: layout_id.value.to_u32() }
+    }
+}
+
+impl IntoUi for Svg {
+    fn into_ui(move item: Self, mut ui: Ui) -> UiNode {
+        let SpriteElement { source_key, fit, tint, style } = move item.sprite
+        let Style { layout, background, text_color, border_color, corner_radius, shadows, opacity, cursor } = move style
+        let display = layout.display
+        let overflow = layout.overflow
+        let layout_id = ui.tree.add_leaf(move layout)
+        push_arena_node(mut ui.arena, display, overflow, cursor, background, text_color, border_color, corner_radius, opacity, ARENA_NONE, ARENA_NONE, .None, move shadows, .Some(.Sprite { source_key, fit, tint, monochrome: true }), .None, [])
+        UiNode { value: layout_id.value.to_u32() }
+    }
+}
+
+impl IntoUi for Anchored {
+    fn into_ui(move item: Self, mut ui: Ui) -> UiNode {
+        let Anchored { placement, container } = move item
+        let node = container.into_ui(mut ui)
+        set_arena_anchor(mut ui.arena, node.value.to_u64(), placement)
+        node
+    }
+}
+
+priv fn finish_render_arena(mut window: Window, root_id: LayoutId) -> PaintFrame fails { LayoutError, ElementError } {
     let viewport = window.viewport_size()
-    let _ = window.layout_tree.compute_layout(root_id, size<AvailableSpace>(.Definite(viewport.width.value), .Definite(viewport.height.value)))?
+    let _ = window.ui.tree.compute_layout(root_id, size<AvailableSpace>(.Definite(viewport.width.value), .Definite(viewport.height.value)))?
     let viewport_bounds = Bounds.new(point(px(0.0), px(0.0)), viewport)
     let hitboxes: Vec<Hitbox> = []
     let commands: Vec<PaintCommand> = []
     let placement = PaintPlacement { clip: viewport_bounds, viewport: viewport_bounds, translation: point(px(0.0), px(0.0)) }
     window.scene.clear()
     window.scene.push_content_mask(viewport_bounds)
-    render_arena_node(root_id, window.layout_tree, mut window.render_arena, placement, rgb(0x000000), 1.0, mut hitboxes, mut commands, mut window.scene, window.sprite_atlas, mut window.view_cache, mut window.text_system)?
+    render_arena_node(root_id, window.ui.tree, mut window.ui.arena, placement, rgb(0x000000), 1.0, mut hitboxes, mut commands, mut window.scene, window.sprite_atlas, mut window.ui.view_cache, mut window.ui.text_system)?
     window.deferred.flush(mut window.scene)
     let _ = window.scene.pop_content_mask()
     let frame = PaintFrame { window_id: window.id(), viewport: viewport_bounds, hitboxes, commands, batches: window.scene.finish() }
     update_hitboxes(mut window, frame.hitboxes)
-    window.text_system.finish_frame()
-    window.view_cache.finish_frame()
+    window.ui.text_system.finish_frame()
+    window.ui.view_cache.finish_frame()
     let _ = window.refresh()
     frame
+}
+
+pub fn Window.begin_ui(mut window: Window) {
+    window.ui.tree.clear()
+    window.ui.arena.clear()
+}
+
+pub fn Window.finish_ui(mut window: Window, root: UiNode) -> PaintFrame fails { LayoutError, ElementError } {
+    finish_render_arena(mut window, LayoutId { value: root.value.to_u64() })?
+}
+
+pub fn Window.render_ui<E: IntoUi>(mut window: Window, build: fn(mut Ui) -> E) -> PaintFrame fails { LayoutError, ElementError } {
+    window.begin_ui()
+    let root = build(mut window.ui).into_ui(mut window.ui)
+    window.finish_ui(root)?
+}
+
+pub fn Window.render<E: IntoElement>(mut window: Window, move element: E) -> PaintFrame fails { LayoutError, ElementError } {
+    window.begin_ui()
+    window.child_scratch.clear()
+    let root_id = request_into_arena(element.into_element(), mut window.ui.tree, mut window.ui.arena, mut window.child_scratch, mut window.ui.text_system, window.ui.view_cache)?
+    finish_render_arena(mut window, root_id)?
 }

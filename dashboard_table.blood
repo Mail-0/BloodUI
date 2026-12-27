@@ -85,6 +85,34 @@ priv fn dashboard_row(row: DashboardRow, hovered: bool, selected: bool) -> Div {
         .child(div().flex_1().justify_end().child(text(row.amount.clone())))
 }
 
+priv fn dashboard_row_ui(row: DashboardRow, hovered: bool, selected: bool, mut ui: Ui) -> Div {
+    let id = row.id
+    let fill = if hovered || selected { rgb(0xF5F5FF) } else { rgb(0xFFFFFF) }
+    dashboard_columns(DASHBOARD_ROW_HEIGHT).id(ElementId.new("dashboard.row.$id")).border_color(rgb(0xEEEEEE)).bg(fill)
+        .push(div().w(.Px(120.0)).text_color(rgb(0x777777)).push(text(row.number.clone()), mut ui), mut ui)
+        .push(div().flex_row().items_center().gap(10.0).w(.Px(260.0))
+            .push(div().flex_shrink_0().items_center().justify_center().w(.Px(28.0)).h(.Px(28.0)).rounded(14.0).bg(rgb(row.avatar))
+                .text_color(rgb(0xFFFFFF)).push(text(row.initials.clone()).font_size(px(11.0)), mut ui), mut ui)
+            .push(text(row.customer.clone()), mut ui), mut ui)
+        .push(div().w(.Px(140.0)).push(div().h(.Px(22.0)).px(10.0).rounded(11.0).bg(rgb(0xE0F2FE)).text_color(rgb(0x0369A1))
+            .push(text(row.status.clone()).font_size(px(12.0)), mut ui), mut ui), mut ui)
+        .push(div().w(.Px(200.0)).push(div().w(.Px(160.0)).h(.Px(6.0)).rounded(3.0).bg(rgb(0xE5E7EB))
+            .push(div().h_full().w(.Px(160.0 * row.progress)).rounded(3.0).bg(rgb(0x6366F1)), mut ui), mut ui), mut ui)
+        .push(div().flex_1().justify_end().push(text(row.amount.clone()), mut ui), mut ui)
+}
+
+pub fn DashboardTable.view_ui(table: DashboardTable, mut ui: Ui) -> Div {
+    let content = div().absolute().top(.Px(-table.scroll_y)).left(.Px(0.0)).w_full().flex_col()
+        .push(dashboard_columns(DASHBOARD_HEADER_HEIGHT).bg(rgb(0xF1F5F9)).push(text("Order  Customer  Status  Progress  Amount"), mut ui), mut ui)
+    for row in table.rows {
+        let hovered = table.hovered is .Some(h) && h == row.id
+        let selected = table.selected is .Some(s) && s == row.id
+        content = content.push(dashboard_row_ui(row, hovered, selected, mut ui), mut ui)
+    }
+    div().id(ElementId.new("dashboard.scroll")).size_full().relative().overflow_hidden().bg(rgb(0xF8FAFC)).text_color(rgb(0x111827))
+        .push(move content, mut ui)
+}
+
 pub fn DashboardTable.view(table: DashboardTable) -> Div {
     let content = div().absolute().top(.Px(-table.scroll_y)).left(.Px(0.0)).w_full().flex_col()
         .child(dashboard_columns(DASHBOARD_HEADER_HEIGHT).bg(rgb(0xF1F5F9)).child(text("Order  Customer  Status  Progress  Amount")))
@@ -143,14 +171,19 @@ pub fn open_bench_window(mut cx: TestAppContext, move title: str) -> WindowId fa
     id
 }
 
+priv fn build_dashboard_root(app: App, entity: Entity<DashboardTable>, mut ui: Ui) -> UiNode fails { AppError } {
+    app.read(entity) { table => table.view_ui(mut ui).into_ui(mut ui) }?
+}
+
 pub fn DashboardBench.open(row_count: u64) -> DashboardBench fails { AppError, WindowError, FontError, LayoutError, ElementError } {
     let cx = TestAppContext.new()
     errdefer cx.close()
     let id = open_bench_window(mut cx, "BloodUI dashboard_table")?
     let table = DashboardTable.new(row_count, size(px(BENCH_VIEWPORT_WIDTH), px(BENCH_VIEWPORT_HEIGHT)))
     let entity = DashboardTable.mount(mut cx.app, mut cx.windows[id.value], move table)?
-    let view = cx.app.read(entity) { table => table.view() }?
-    let _ = cx.render_window(id, move view)?
+    cx.windows[id.value].begin_ui()
+    let root = build_dashboard_root(cx.app, entity, mut cx.windows[id.value].ui)?
+    let _ = cx.windows[id.value].finish_ui(root)?
     DashboardBench { cx: move cx, id, table: entity }
 }
 
@@ -197,8 +230,15 @@ priv fn dashboard_step(mut cx: TestAppContext, id: WindowId, entity: Entity<Dash
         .Refresh => {}
     }
     if scenario != .Click { dashboard_apply(mut cx.app, entity, scenario, position, delta.y.value)? }
-    let view = cx.app.read(entity) { table => table.view() }?
-    cx.bench_frame(id, move view)?
+    if id.value >= cx.windows.len() { fail .MissingWindow }
+    let start = std.perf.now_ns()
+    cx.windows[id.value].begin_ui()
+    let root = build_dashboard_root(cx.app, entity, mut cx.windows[id.value].ui)?
+    let paint = cx.windows[id.value].finish_ui(root)?
+    let rendered = std.perf.now_ns()
+    let native = compile_frame(paint.batches, 1.0)
+    let compiled = std.perf.now_ns()
+    BenchFrame { paint, native, sample: FrameSample { render_ns: rendered - start, compile_ns: compiled - rendered } }
 }
 
 pub fn DashboardBench.frame(mut bench: DashboardBench, scenario: DashboardScenario) -> BenchFrame fails { AppError, WindowError, LayoutError, ElementError } {

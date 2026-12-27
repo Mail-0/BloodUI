@@ -17,13 +17,12 @@ priv fn at(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
 test "flex row accounts for border padding margins and gaps" {
     let tree = LayoutTree.new()
     let a_style = fixed(10.0, 12.0)
-    a_style.margin.left = .Px(3.0)
-    a_style.margin.right = .Px(4.0)
+    a_style.rare.push(RareLayout { margin: Edges<Length> { top: .Px(0.0), right: .Px(4.0), bottom: .Px(0.0), left: .Px(3.0) } })
     let a = tree.add_leaf(move a_style)
     let b = tree.add_leaf(fixed(20.0, 20.0))
     let root = tree.add_node(LayoutStyle {
         padding: Edges.all<Length>(.Px(5.0))
-        border: Edges.all<Length>(.Px(2.0))
+        rare: [RareLayout { border: Edges.all<Length>(.Px(2.0)) }]
         gap: size<Length>(.Px(8.0), .Px(0.0))
         align_items: .Center
     }, [a, b])?
@@ -36,8 +35,7 @@ test "flex distributes grow and shrink with freezing from min and max dimensions
     let tree = LayoutTree.new()
     let a_style = fixed(20.0, 10.0)
     a_style.flex_grow = 1.0
-    a_style.min_size.width = .Px(14.0)
-    a_style.max_size.width = .Px(25.0)
+    a_style.rare.push(RareLayout { min_size: size<Length>(.Px(14.0), .Auto), max_size: size<Length>(.Px(25.0), .Auto) })
     let b_style = fixed(20.0, 10.0)
     b_style.flex_grow = 2.0
     let a = tree.add_leaf(move a_style)
@@ -89,7 +87,7 @@ test "nested percentage and rem lengths with absolute and hidden children" {
     let absolute = tree.add_leaf(LayoutStyle {
         position: .Absolute
         box_size: size<Length>(.Auto, .Px(12.0))
-        inset: Edges { left: .Px(5.0), top: .Auto, right: .Px(15.0), bottom: .Px(4.0) }
+        rare: [RareLayout { inset: Edges { left: .Px(5.0), top: .Auto, right: .Px(15.0), bottom: .Px(4.0) } }]
     })
     let hidden_leaf = tree.add_leaf(fixed(20.0, 20.0))
     let hidden = tree.add_node(LayoutStyle { display: .None }, [hidden_leaf])?
@@ -109,7 +107,7 @@ test "grid auto places a two by two and stretches auto rows" {
     let b = tree.add_leaf(LayoutStyle {})
     let c = tree.add_leaf(LayoutStyle {})
     let d = tree.add_leaf(LayoutStyle {})
-    let root = tree.add_node(LayoutStyle { display: .Grid, grid_cols: 2, grid_rows: 2, gap: size<Length>(.Px(10.0), .Px(6.0)) },
+    let root = tree.add_node(LayoutStyle { display: .Grid, grid: [GridStyle { cols: 2, rows: 2 }], gap: size<Length>(.Px(10.0), .Px(6.0)) },
         [a, b, c, d])?
     let _ = tree.compute_layout(root, available(110.0, 66.0))?
     assert rect(tree, a) == at(0.0, 0.0, 50.0, 30.0)
@@ -120,15 +118,17 @@ test "grid auto places a two by two and stretches auto rows" {
 
 test "grid mixes fixed fractional and auto tracks with gaps and column and row spans" {
     let tree = LayoutTree.new()
-    let a = tree.add_leaf(LayoutStyle { col_span: 2, row_span: 2 })
+    let a = tree.add_leaf(LayoutStyle { grid: [GridStyle { col_span: 2, row_span: 2 }] })
     let b = tree.add_leaf(LayoutStyle {})
     let c = tree.add_leaf(LayoutStyle {})
-    let d = tree.add_leaf(LayoutStyle { col_span: 3 })
+    let d = tree.add_leaf(LayoutStyle { grid: [GridStyle { col_span: 3 }] })
     let root = tree.add_node(LayoutStyle {
         display: .Grid
-        grid_cols: 3
-        grid_column_tracks: [.Fixed(.Px(20.0)), .Fraction(1.0), .Fraction(2.0)]
-        grid_row_tracks: [.Fixed(.Px(10.0)), .Fixed(.Px(20.0)), .Auto]
+        grid: [GridStyle {
+            cols: 3
+            column_tracks: [.Fixed(.Px(20.0)), .Fraction(1.0), .Fraction(2.0)]
+            row_tracks: [.Fixed(.Px(10.0)), .Fixed(.Px(20.0)), .Auto]
+        }]
         gap: size<Length>(.Px(5.0), .Px(5.0))
     }, [a, b, c, d])?
     let _ = tree.compute_layout(root, available(120.0, 70.0))?
@@ -163,7 +163,7 @@ test "flex basis auto margins baseline and absolute static position share one li
     })
     let second = tree.add_leaf(LayoutStyle {
         box_size: size<Length>(.Px(20.0), .Px(20.0))
-        margin: Edges { left: .Auto, right: .Px(0.0), top: .Px(0.0), bottom: .Px(0.0) }
+        rare: [RareLayout { margin: Edges { left: .Auto, right: .Px(0.0), top: .Px(0.0), bottom: .Px(0.0) } }]
     })
     let floating = tree.add_leaf(LayoutStyle {
         position: .Absolute

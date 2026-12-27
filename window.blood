@@ -46,12 +46,9 @@ pub struct Window {
     priv dirty: bool
     priv frame_count: u64
     priv scene: Scene
-    priv text_system: TextSystem
-    priv view_cache: ViewCache
     priv sprite_atlas: SpriteAtlas
     priv deferred: DeferredQueue
-    priv layout_tree: LayoutTree = LayoutTree { nodes: [], child_pool: [], measure_cache: [], scratch: LayoutScratch {}, cache_gen: 0, has_computed: false, rem_size: 16.0 }
-    priv render_arena: RenderArena = RenderArena { nodes: [], texts: [], rare: [] }
+    pub ui: Ui
     priv child_scratch: Vec<LayoutId> = []
     priv focus_map: FocusMap
     priv keymap: Keymap
@@ -72,25 +69,25 @@ pub fn Window.title(window: Window) -> view str { window.title }
 pub fn Window.is_dirty(window: Window) -> bool { window.dirty }
 pub fn Window.frame_count(window: Window) -> u64 { window.frame_count }
 pub fn Window.scene(window: Window) -> view Scene { window.scene }
-pub fn Window.text_system(window: Window) -> view TextSystem { window.text_system }
-pub fn Window.glyph_atlas(window: Window) -> view GlyphAtlas { window.text_system.atlas() }
-pub fn Window.view_cache(window: Window) -> view ViewCache { window.view_cache }
-pub fn Window.is_cached(window: Window, key: str, version: u64) -> bool { window.view_cache.is_cached(key, version) }
-pub fn Window.is_cached_unclipped(window: Window, key: str, version: u64) -> bool { window.view_cache.is_cached_unclipped(key, version) }
+pub fn Window.text_system(window: Window) -> view TextSystem { window.ui.text_system }
+pub fn Window.glyph_atlas(window: Window) -> view GlyphAtlas { window.ui.text_system.atlas() }
+pub fn Window.view_cache(window: Window) -> view ViewCache { window.ui.view_cache }
+pub fn Window.is_cached(window: Window, key: str, version: u64) -> bool { window.ui.view_cache.is_cached(key, version) }
+pub fn Window.is_cached_unclipped(window: Window, key: str, version: u64) -> bool { window.ui.view_cache.is_cached_unclipped(key, version) }
 
 pub fn Window.clear_view_cache(mut window: Window) {
-    window.view_cache.clear()
+    window.ui.view_cache.clear()
     window.invalidate()
 }
 
 pub fn Window.load_embedded_font(mut window: Window) -> u64 fails { FontError } {
-    let id = window.text_system.load_embedded_font()?
+    let id = window.ui.text_system.load_embedded_font()?
     window.invalidate()
     id
 }
 
 pub fn Window.load_system_fonts(mut window: Window) -> u64 needs { std.sys.Fs } {
-    let count = window.text_system.load_system_fonts()
+    let count = window.ui.text_system.load_system_fonts()
     if count > 0 { window.invalidate() }
     count
 }
@@ -106,7 +103,7 @@ pub fn Window.defer_paint(mut window: Window, priority: i64, bounds: Bounds<Pixe
 }
 
 pub fn Window.set_text_system(mut window: Window, move system: TextSystem) {
-    window.text_system = move system
+    window.ui.text_system = move system
     window.invalidate()
 }
 
@@ -141,10 +138,14 @@ pub fn Window.new(id: WindowId, options: WindowOptions) -> Window fails { Window
         dirty: true,
         frame_count: 0,
         scene: Scene.new(),
-        text_system: TextSystem.new(),
-        view_cache: ViewCache.new(),
         sprite_atlas: SpriteAtlas.new(),
         deferred: DeferredQueue.new(),
+        ui: Ui {
+            tree: LayoutTree.new(),
+            arena: RenderArena { nodes: [], texts: [], rare: [] },
+            text_system: TextSystem.new(),
+            view_cache: ViewCache.new(),
+        },
         focus_map: FocusMap.new(),
         keymap: Keymap.new(),
         pending_keys: [],

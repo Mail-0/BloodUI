@@ -8,7 +8,7 @@ It currently provides a deterministic headless UI runtime:
 | `geometry.blood` | Pixel units, geometry, and colors |
 | `entity.blood`, `app.blood` | Generational entities, globals, and reactive updates |
 | `window.blood`, `test_app.blood` | Windows, the headless platform host, and test input simulation |
-| `layout.blood`, `style.blood`, `element.blood`, `div.blood` | Flexbox and basic grid layout, styles, and the element pipeline |
+| `layout.blood`, `style.blood`, `element.blood`, `div.blood` | Flexbox and basic grid layout (`LayoutStyle`, out-of-line `RareLayout`/`GridStyle`), styles, and the element + per-frame `Ui` arena builder pipeline |
 | `scene.blood`, `text_system.blood` | Clipped draw-order batches and text shaping, measurement, and wrapping |
 | `input.blood`, `focus.blood`, `keymap.blood`, `animation.blood` | Input events, action dispatch, context-aware key bindings, and animation timing |
 | `scroll.blood`, `elements_extra.blood` | Scroll state, virtual lists, custom scene drawing, sprites, anchored children, and overlays |
@@ -30,6 +30,8 @@ assert cx.app.read(counter) { count => count }? == 1
 Entities live until `App.release` or app shutdown; copying a handle does not extend an entity's lifetime.
 Use `Subscription.unsubscribe` to stop listening or `Subscription.detach` to listen until the entity is released.
 Stored callbacks must be noncapturing on Blood 0.0.23.
+
+`LayoutStyle` keeps hot flex/box/padding fields inline and stores rare layout fields (`min_size`, `max_size`, `margin`, `border`, `inset`) in `rare: Vec<RareLayout>` and grid fields in `grid: Vec<GridStyle>`. For high-throughput views, build directly into the window's per-frame `Ui` arena with `Div.push(child, mut ui)`, `Window.begin_ui()`, `Window.finish_ui(root)`, or `Window.render_ui(root)`.
 
 From the package root, run these commands with Blood installed:
 

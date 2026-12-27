@@ -88,30 +88,70 @@ pub fn Style.refine(mut style: Style, move refinement: StyleRefinement) {
         .PaddingRight(edge) => { style.layout.padding.right = edge }
         .PaddingBottom(edge) => { style.layout.padding.bottom = edge }
         .PaddingLeft(edge) => { style.layout.padding.left = edge }
-        .Margin(edges) => { style.layout.margin = edges }
-        .MarginX(edge) => { style.layout.margin.left = edge; style.layout.margin.right = edge }
-        .MarginY(edge) => { style.layout.margin.top = edge; style.layout.margin.bottom = edge }
+        .Margin(edges) => { if style.layout.rare.is_empty() { style.layout.rare.push(RareLayout { margin: edges }) } else { style.layout.rare[0].margin = edges } }
+        .MarginX(edge) => {
+            if style.layout.rare.is_empty() { style.layout.rare.push(RareLayout {}) }
+            style.layout.rare[0].margin.left = edge
+            style.layout.rare[0].margin.right = edge
+        }
+        .MarginY(edge) => {
+            if style.layout.rare.is_empty() { style.layout.rare.push(RareLayout {}) }
+            style.layout.rare[0].margin.top = edge
+            style.layout.rare[0].margin.bottom = edge
+        }
         .Width(w) => { style.layout.box_size.width = w }
         .Height(h) => { style.layout.box_size.height = h }
         .Size(size) => { style.layout.box_size = size }
-        .MinWidth(w) => { style.layout.min_size.width = w }
-        .MinHeight(h) => { style.layout.min_size.height = h }
-        .MaxWidth(w) => { style.layout.max_size.width = w }
-        .MaxHeight(h) => { style.layout.max_size.height = h }
+        .MinWidth(w) => {
+            if style.layout.rare.is_empty() { style.layout.rare.push(RareLayout {}) }
+            style.layout.rare[0].min_size.width = w
+        }
+        .MinHeight(h) => {
+            if style.layout.rare.is_empty() { style.layout.rare.push(RareLayout {}) }
+            style.layout.rare[0].min_size.height = h
+        }
+        .MaxWidth(w) => {
+            if style.layout.rare.is_empty() { style.layout.rare.push(RareLayout {}) }
+            style.layout.rare[0].max_size.width = w
+        }
+        .MaxHeight(h) => {
+            if style.layout.rare.is_empty() { style.layout.rare.push(RareLayout {}) }
+            style.layout.rare[0].max_size.height = h
+        }
         .Background(color) => { style.background = color }
         .TextColor(color) => { style.text_color = color }
         .BorderColor(color) => { style.border_color = color }
-        .Border(edges) => { style.layout.border = edges }
+        .Border(edges) => {
+            if style.layout.rare.is_empty() { style.layout.rare.push(RareLayout { border: edges }) } else { style.layout.rare[0].border = edges }
+        }
         .Rounded(radius) => { style.corner_radius = radius }
         .Shadow(shadow) => { style.shadows.push(shadow) }
         .Opacity(opacity) => { style.opacity = std.num.clamp(opacity, 0.0, 1.0) }
         .Overflow(overflow) => { style.layout.overflow = overflow }
         .Position(position) => { style.layout.position = position }
-        .Top(inset) => { style.layout.inset.top = inset }
-        .Left(inset) => { style.layout.inset.left = inset }
-        .Right(inset) => { style.layout.inset.right = inset }
-        .Bottom(inset) => { style.layout.inset.bottom = inset }
-        .GridColumns(count) => { style.layout.grid_cols = count }
+        .Top(inset) => {
+            if style.layout.rare.is_empty() { style.layout.rare.push(RareLayout {}) }
+            style.layout.rare[0].inset.top = inset
+        }
+        .Left(inset) => {
+            if style.layout.rare.is_empty() { style.layout.rare.push(RareLayout {}) }
+            style.layout.rare[0].inset.left = inset
+        }
+        .Right(inset) => {
+            if style.layout.rare.is_empty() { style.layout.rare.push(RareLayout {}) }
+            style.layout.rare[0].inset.right = inset
+        }
+        .Bottom(inset) => {
+            if style.layout.rare.is_empty() { style.layout.rare.push(RareLayout {}) }
+            style.layout.rare[0].inset.bottom = inset
+        }
+        .GridColumns(count) => {
+            if style.layout.grid.is_empty() {
+                style.layout.grid.push(GridStyle { cols: count })
+            } else {
+                style.layout.grid[0].cols = count
+            }
+        }
         .Cursor(cursor) => { style.cursor = cursor }
     }
 }
