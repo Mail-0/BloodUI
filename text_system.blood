@@ -795,7 +795,8 @@ priv fn shape_span(mut system: TextSystem, text: str, span: ShapeSpan, font_size
         let index = clusters[i]
         let end = if i + 1 < clusters.len() { clusters[i + 1] } else { span.end }
         let cp = scalar_value(text, index)
-        if is_combining_mark(cp) {
+        let width = loaded.face.advance_width(gid).to_f32() * scale * (if cp == 9 { 4.0 } else { 1.0 })
+        if is_combining_mark(cp) && !(width > 0.0 && unicode_interval(SPACING_MARK_RANGES, 2, cp).is_some()) {
             let x = visual_x
             let y = 0.0f32
             if base is .Some(previous) {
@@ -809,7 +810,6 @@ priv fn shape_span(mut system: TextSystem, text: str, span: ShapeSpan, font_size
             if has_kern {
                 if base is .Some(previous) { visual_x += loaded.face.kerning(previous, gid).to_f32() * scale }
             }
-            let width = loaded.face.advance_width(gid).to_f32() * scale * (if cp == 9 { 4.0 } else { 1.0 })
             base = .Some(gid)
             base_x = visual_x
             base_index = glyphs.len()

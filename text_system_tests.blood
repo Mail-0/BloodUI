@@ -197,6 +197,26 @@ test "OpenType pair formats and mark anchors resolve signed positioning values" 
     assert is_combining_mark(0x301) && is_combining_mark(0x5B0) && !is_combining_mark(65)
 }
 
+test "OpenType shaping preserves the positive advance of a spacing vowel mark" {
+    let cmap: Vec<u8> = [0, 0, 0, 1, 0, 3, 0, 10, 0, 0, 0, 12,
+        0, 12, 0, 0, 0, 0, 0, 28, 0, 0, 0, 0, 0, 0, 0, 1,
+        0, 0, 9, 0x3E, 0, 0, 9, 0x3E, 0, 0, 0, 34]
+    let bytes = fixture_table("cmap", cmap)
+    let count = bytes[5].to_u64()
+    for i in 0..count - 1 {
+        let pos = 12 + i * 16
+        if read_u32_be(bytes, pos) == 0x636D6170 { bytes[pos] = 0 }
+    }
+    let face = FontFace.from_bytes(bytes.clone())?
+    let glyph = face.glyph_id(0x93E)
+    assert glyph.value == 34 && face.advance_width(glyph) > 0
+    let system = TextSystem.new()
+    let _ = system.load_font_bytes("monospace", .Normal, .Normal, move bytes)?
+    let line = system.shape_line("ा", px(20.0), [])
+    assert line.runs[0].glyphs[0].advance.value > 0.0
+    assert line.width == line.runs[0].glyphs[0].advance
+}
+
 test "system OpenType font shapes latin ligatures, kerns pairs, and attaches combining marks" {
     provide { std.sys.Host } {
         let path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
