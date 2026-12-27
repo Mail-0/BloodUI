@@ -4,6 +4,7 @@ namespace bloodui
 pub struct ElementId { pub value: str }
 
 pub fn ElementId.new(move value: str) -> ElementId { ElementId { value } }
+pub fn ElementId.from_shared(value: SharedString) -> ElementId { ElementId { value: value.to_owned_str() } }
 
 @derive(Copy, Eq, Hash)
 pub struct HitboxId { pub value: u64 }
@@ -79,6 +80,7 @@ pub struct TextElement {
 }
 
 pub fn text(move content: str) -> TextElement { TextElement { content, element_id: .None, style: Style {} } }
+pub fn text_shared(content: SharedString) -> TextElement { TextElement { content: content.to_owned_str(), element_id: .None, style: Style {} } }
 
 pub fn TextElement.id(move text: TextElement, move id: ElementId) -> TextElement {
     text.element_id = .Some(move id)
@@ -976,6 +978,52 @@ impl IntoUi for UiNode {
 
 pub fn Ui.is_cached(ui: Ui, key: str, version: u64) -> bool {
     ui.view_cache.is_cached(key, version)
+}
+
+priv fn push_text_borrowed_ui(
+    mut ui: Ui, content: str, content_hash: u64, font: Font, font_size: Pixels, underline: bool,
+    text_color: Option<Rgba>
+) -> UiNode {
+    if !content.is_empty() && !content.contains("\n") && ui.text_system.hook.is_none() && !ui.text_system.fonts.is_empty() && ui.text_system.line_cache.len() < LINE_CACHE_MAX_ENTRIES {
+        if shape_single_run_cached_borrowed(mut ui.text_system, content, content_hash, font, font_size, underline) is .Some(hit) {
+            let layout_id = add_text_leaf(mut ui.tree, size(hit.min_width, hit.height), size(hit.max_width, hit.height))
+            push_arena_node(mut ui.arena, .Flex, .Visible, .Default, .None, text_color, .None, px(0.0), 1.0, hit.line_id, ARENA_NONE, .None, [], .None, .None, [])
+            return UiNode { value: layout_id.value.to_u32() }
+        }
+        let layout_id = ui.tree.add_leaf(LayoutStyle {})
+        push_arena_node(mut ui.arena, .Flex, .Visible, .Default, .None, text_color, .None, px(0.0), 1.0, ARENA_NONE, ARENA_NONE, .None, [], .None, .None, [])
+        return UiNode { value: layout_id.value.to_u32() }
+    }
+    let (shaped, min, max) = shape_element_text(content.clone(), font, font_size, underline, mut ui.text_system)
+    let layout_id = ui.tree.add_measured_leaf(LayoutStyle {}, min, max)
+    let text_idx = ui.arena.texts.len().to_u32()
+    ui.arena.texts.push(move shaped)
+    push_arena_node(mut ui.arena, .Flex, .Visible, .Default, .None, text_color, .None, px(0.0), 1.0, ARENA_NONE, text_idx, .None, [], .None, .None, [])
+    UiNode { value: layout_id.value.to_u32() }
+}
+
+pub fn Ui.text_shared(mut ui: Ui, content: SharedString) -> UiNode {
+    push_text_borrowed_ui(mut ui, content.as_str(), content.hash_value(), Font {}, px(16.0), false, .None)
+}
+
+pub fn Ui.text_shared_sized(mut ui: Ui, content: SharedString, font_size: Pixels) -> UiNode {
+    push_text_borrowed_ui(mut ui, content.as_str(), content.hash_value(), Font {}, font_size, false, .None)
+}
+
+pub fn Ui.text_shared_colored(mut ui: Ui, content: SharedString, font_size: Pixels, color: Rgba) -> UiNode {
+    push_text_borrowed_ui(mut ui, content.as_str(), content.hash_value(), Font {}, font_size, false, .Some(color))
+}
+
+pub fn Ui.text_str(mut ui: Ui, content: str) -> UiNode {
+    push_text_borrowed_ui(mut ui, content, hash_str_fnv64(content), Font {}, px(16.0), false, .None)
+}
+
+pub fn Ui.text_str_sized(mut ui: Ui, content: str, font_size: Pixels) -> UiNode {
+    push_text_borrowed_ui(mut ui, content, hash_str_fnv64(content), Font {}, font_size, false, .None)
+}
+
+pub fn Ui.text_str_colored(mut ui: Ui, content: str, font_size: Pixels, color: Rgba) -> UiNode {
+    push_text_borrowed_ui(mut ui, content, hash_str_fnv64(content), Font {}, font_size, false, .Some(color))
 }
 
 pub fn Ui.cached_miss(mut ui: Ui, move key: str, version: u64, node: UiNode) -> UiNode {

@@ -1,15 +1,16 @@
 namespace bloodui
 
 pub struct WorkspaceEntry {
-    pub name: str
+    pub entry_id: SharedString
+    pub name: SharedString
     pub depth: u64
     pub is_dir: bool
 }
 
 pub struct AgentMessage {
     pub id: u64 = 0
-    pub author: str
-    pub body: str
+    pub author: SharedString
+    pub body: SharedString
 }
 
 pub struct RealisticWorkspace {
@@ -57,13 +58,14 @@ pub fn workspace_source_line(index: u64) -> str {
 }
 
 priv fn workspace_entry(index: u64) -> WorkspaceEntry {
+    let entry_id = SharedString.new("workspace.entry.$index")
     match index % 6 {
-        0 => WorkspaceEntry { name: "crate_${index / 6}", depth: 0, is_dir: true }
-        1 => WorkspaceEntry { name: "src", depth: 1, is_dir: true }
-        2 => WorkspaceEntry { name: "lib.rs", depth: 2, is_dir: false }
-        3 => WorkspaceEntry { name: "element_$index.rs", depth: 2, is_dir: false }
-        4 => WorkspaceEntry { name: "window_$index.rs", depth: 2, is_dir: false }
-        _ => WorkspaceEntry { name: "Cargo.toml", depth: 1, is_dir: false }
+        0 => WorkspaceEntry { entry_id, name: SharedString.new("crate_${index / 6}"), depth: 0, is_dir: true }
+        1 => WorkspaceEntry { entry_id, name: SharedString.new("src"), depth: 1, is_dir: true }
+        2 => WorkspaceEntry { entry_id, name: SharedString.new("lib.rs"), depth: 2, is_dir: false }
+        3 => WorkspaceEntry { entry_id, name: SharedString.new("element_$index.rs"), depth: 2, is_dir: false }
+        4 => WorkspaceEntry { entry_id, name: SharedString.new("window_$index.rs"), depth: 2, is_dir: false }
+        _ => WorkspaceEntry { entry_id, name: SharedString.new("Cargo.toml"), depth: 1, is_dir: false }
     }
 }
 
@@ -75,9 +77,9 @@ pub fn RealisticWorkspace.new(viewport: Size<Pixels>) -> RealisticWorkspace {
     let messages: Vec<AgentMessage> = Vec.with_capacity<AgentMessage>(WORKSPACE_MESSAGE_COUNT)
     for i in 0..WORKSPACE_MESSAGE_COUNT {
         messages.push(if i % 2 == 0 {
-            AgentMessage { id: i, author: "You", body: "Why does the editor re-layout every line when I scroll through file $i?" }
+            AgentMessage { id: i, author: SharedString.new("You"), body: SharedString.new("Why does the editor re-layout every line when I scroll through file $i?") }
         } else {
-            AgentMessage { id: i, author: "Agent", body: "The element tree is rebuilt each frame, so layout runs for every visible line in pane $i." }
+            AgentMessage { id: i, author: SharedString.new("Agent"), body: SharedString.new("The element tree is rebuilt each frame, so layout runs for every visible line in pane $i.") }
         })
     }
     RealisticWorkspace { lines, entries, messages, viewport, next_message_id: WORKSPACE_MESSAGE_COUNT }
@@ -146,14 +148,16 @@ pub fn RealisticWorkspace.stream_token(mut ws: RealisticWorkspace) {
     let token = ws.streamed
     ws.streamed += 1
     let last = ws.messages.len() - 1
-    if ws.messages[last].author != "Agent" || ws.messages[last].body.len() > 600 {
+    if ws.messages[last].author.as_str() != "Agent" || ws.messages[last].body.len() > 600 {
         let msg_id = ws.next_message_id
         ws.next_message_id += 1
-        ws.messages.push(AgentMessage { id: msg_id, author: "Agent", body: "Streaming token$token" })
-        if ws.messages.len() > 8 { let _ = ws.messages.remove(0) ?? AgentMessage { author: "", body: "" } }
+        ws.messages.push(AgentMessage { id: msg_id, author: SharedString.new("Agent"), body: SharedString.new("Streaming token$token") })
+        if ws.messages.len() > 8 { let _ = ws.messages.remove(0) ?? AgentMessage { author: SharedString.new(""), body: SharedString.new("") } }
         return
     }
-    ws.messages[last].body.push(if token % 3 == 0 { "\ntoken$token" } else { " token$token" })
+    let next_body = ws.messages[last].body.to_owned_str()
+    next_body.push(if token % 3 == 0 { "\ntoken$token" } else { " token$token" })
+    ws.messages[last].body = SharedString.new(move next_body)
 }
 
 priv fn workspace_token_color(token: str, in_comment: bool) -> Rgba {
@@ -222,9 +226,9 @@ priv fn workspace_project_panel(ws: RealisticWorkspace) -> Div {
         let entry = ws.entries.get_view(index) ?? continue
         let hovered = ws.hovered_entry is .Some(h) && h == index
         let fill = if index == ws.selected_entry { rgb(0x2B4A7A) } else if hovered { rgb(0x22314D) } else { rgb(0x152036) }
-        panel = panel.child(div().id(ElementId.new("workspace.entry.$index")).h(.Px(WORKSPACE_ENTRY_HEIGHT)).w_full().flex_shrink_0()
+        panel = panel.child(div().id_shared(entry.entry_id).h(.Px(WORKSPACE_ENTRY_HEIGHT)).w_full().flex_shrink_0()
             .items_center().gap(6.0).pl(8.0 + entry.depth.to_f32() * 12.0).bg(fill).cursor(.Pointer)
-            .child(workspace_icon(entry.is_dir)).child(text(entry.name.clone())))
+            .child(workspace_icon(entry.is_dir)).child(text_shared(entry.name)))
     }
     panel
 }
@@ -235,10 +239,10 @@ priv fn workspace_agent_panel(ws: RealisticWorkspace) -> Div {
             .child(div().gap(6.0).child(workspace_icon(false)).child(workspace_icon(true))))
     let thread = div().flex_1().w_full().flex_col().justify_end().gap(8.0).overflow_hidden()
     for message in ws.messages {
-        let fill = if message.author == "You" { rgb(0x22314D) } else { rgb(0x1A253B) }
+        let fill = if message.author.as_str() == "You" { rgb(0x22314D) } else { rgb(0x1A253B) }
         thread = thread.child(div().w_full().flex_shrink_0().flex_col().gap(4.0).p(8.0).rounded(6.0).bg(fill)
-            .child(text(message.author.clone()).font_size(px(12.0)).text_color(rgb(0x8A9BB8)))
-            .child(text(message.body.clone()).w_full()))
+            .child(text_shared(message.author).font_size(px(12.0)).text_color(rgb(0x8A9BB8)))
+            .child(text_shared(message.body).w_full()))
     }
     panel.child(move thread)
 }
@@ -283,11 +287,12 @@ priv fn workspace_line_ui(ws: RealisticWorkspace, index: u64, gutter: f32, mut u
     let indent: u64 = 0
     let in_comment = false
     let code = div().items_center().gap(ws.char_width())
-    for token in ws.lines[index].split(" ") {
+    for token in std.text.split_views(ws.lines[index], " ") {
         if token.is_empty() { indent += 1; continue }
         if token.starts_with("//") { in_comment = true }
         let color = workspace_token_color(token, in_comment)
-        code = code.push(text(token.clone()).font_size(font_size).text_color(color), mut ui)
+        let node = ui.text_str_colored(token, font_size, color)
+        code = code.push(node, mut ui)
     }
     row.push(code.pl(indent.to_f32() * ws.char_width()), mut ui)
 }
@@ -325,9 +330,9 @@ priv fn workspace_project_panel_ui(ws: RealisticWorkspace, mut ui: Ui) -> Div {
         let entry = ws.entries.get_view(index) ?? continue
         let hovered = ws.hovered_entry is .Some(h) && h == index
         let fill = if index == ws.selected_entry { rgb(0x2B4A7A) } else if hovered { rgb(0x22314D) } else { rgb(0x152036) }
-        panel = panel.push(div().id(ElementId.new("workspace.entry.$index")).h(.Px(WORKSPACE_ENTRY_HEIGHT)).w_full().flex_shrink_0()
+        panel = panel.push(div().id_shared(entry.entry_id).h(.Px(WORKSPACE_ENTRY_HEIGHT)).w_full().flex_shrink_0()
             .items_center().gap(6.0).pl(8.0 + entry.depth.to_f32() * 12.0).bg(fill).cursor(.Pointer)
-            .push(workspace_icon(entry.is_dir), mut ui).push(text(entry.name.clone()), mut ui), mut ui)
+            .push(workspace_icon(entry.is_dir), mut ui).push_text(entry.name, mut ui), mut ui)
     }
     panel
 }
@@ -338,10 +343,10 @@ priv fn workspace_agent_panel_ui(ws: RealisticWorkspace, mut ui: Ui) -> Div {
             .push(div().gap(6.0).push(workspace_icon(false), mut ui).push(workspace_icon(true), mut ui), mut ui), mut ui)
     let thread = div().flex_1().w_full().flex_col().justify_end().gap(8.0).overflow_hidden()
     for message in ws.messages {
-        let fill = if message.author == "You" { rgb(0x22314D) } else { rgb(0x1A253B) }
+        let fill = if message.author.as_str() == "You" { rgb(0x22314D) } else { rgb(0x1A253B) }
         thread = thread.push(div().w_full().flex_shrink_0().flex_col().gap(4.0).p(8.0).rounded(6.0).bg(fill)
-            .push(text(message.author.clone()).font_size(px(12.0)).text_color(rgb(0x8A9BB8)), mut ui)
-            .push(text(message.body.clone()).w_full(), mut ui), mut ui)
+            .push_text_colored(message.author, px(12.0), rgb(0x8A9BB8), mut ui)
+            .push(text_shared(message.body).w_full(), mut ui), mut ui)
     }
     panel.push(move thread, mut ui)
 }

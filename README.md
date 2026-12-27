@@ -31,7 +31,7 @@ Entities live until `App.release` or app shutdown; copying a handle does not ext
 Use `Subscription.unsubscribe` to stop listening or `Subscription.detach` to listen until the entity is released.
 Stored callbacks must be noncapturing on Blood 0.0.23.
 
-`LayoutStyle` keeps hot flex/box/padding fields inline and stores rare layout fields (`min_size`, `max_size`, `margin`, `border`, `inset`) in `rare: Vec<RareLayout>` and grid fields in `grid: Vec<GridStyle>`. For high-throughput views, build directly into the window's per-frame `Ui` arena with `Div.push(child, mut ui)`, `Window.begin_ui()`, `Window.finish_ui(root)`, or `Window.render_ui(root)`.
+`LayoutStyle` keeps hot flex/box/padding fields inline and stores rare layout fields (`min_size`, `max_size`, `margin`, `border`, `inset`) in `rare: Vec<RareLayout>` and grid fields in `grid: Vec<GridStyle>`. For high-throughput views, build directly into the window's per-frame `Ui` arena with `Div.push(child, mut ui)`, `Div.push_text(shared, mut ui)` (`SharedString` pre-hashed strings for zero-clone borrowed text shaping), `Window.begin_ui()`, `Window.finish_ui(root)`, or `Window.render_ui(root)`. `LayoutTree` incrementally reuses unchanged and purely translated subtrees across frames and invalidates on style, child, measured-content, font/rem, or viewport changes.
 
 From the package root, run these commands with Blood installed:
 

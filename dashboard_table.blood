@@ -2,11 +2,12 @@ namespace bloodui
 
 pub struct DashboardRow {
     pub id: u64
-    pub number: str
-    pub customer: str
-    pub initials: str
-    pub status: str
-    pub amount: str
+    pub row_id: SharedString
+    pub number: SharedString
+    pub customer: SharedString
+    pub initials: SharedString
+    pub status: SharedString
+    pub amount: SharedString
     pub progress: f32
     pub avatar: u32
 }
@@ -30,11 +31,12 @@ pub fn DashboardTable.new(row_count: u64, viewport: Size<Pixels>) -> DashboardTa
     for i in 0..row_count {
         let cents = i % 100
         rows.push(DashboardRow {
-            id: i, number: "#${10000 + i}",
-            customer: dashboard_pick(i, ["Ada Lovelace", "Grace Hopper", "Alan Turing", "Edsger Dijkstra"]),
-            initials: dashboard_pick(i, ["AL", "GH", "AT", "ED"]),
-            status: dashboard_pick(i, ["Paid", "Pending", "Refunded", "Shipped"]),
-            amount: if cents < 10 { "$${20 + i * 7 % 900}.0$cents" } else { "$${20 + i * 7 % 900}.$cents" },
+            id: i, row_id: SharedString.new("dashboard.row.$i"),
+            number: SharedString.new("#${10000 + i}"),
+            customer: SharedString.new(dashboard_pick(i, ["Ada Lovelace", "Grace Hopper", "Alan Turing", "Edsger Dijkstra"])),
+            initials: SharedString.new(dashboard_pick(i, ["AL", "GH", "AT", "ED"])),
+            status: SharedString.new(dashboard_pick(i, ["Paid", "Pending", "Refunded", "Shipped"])),
+            amount: SharedString.new(if cents < 10 { "$${20 + i * 7 % 900}.0$cents" } else { "$${20 + i * 7 % 900}.$cents" }),
             progress: (i * 13 % 100).to_f32() / 100.0,
             avatar: match i % 4 { 0 => 0x6366F1u32, 1 => 0xF59E0Bu32, 2 => 0x10B981u32, _ => 0xEF4444u32 }
         })
@@ -70,35 +72,33 @@ priv fn dashboard_columns(height: f32) -> Div {
 }
 
 priv fn dashboard_row(row: DashboardRow, hovered: bool, selected: bool) -> Div {
-    let id = row.id
     let fill = if hovered || selected { rgb(0xF5F5FF) } else { rgb(0xFFFFFF) }
-    dashboard_columns(DASHBOARD_ROW_HEIGHT).id(ElementId.new("dashboard.row.$id")).border_color(rgb(0xEEEEEE)).bg(fill)
-        .child(div().w(.Px(120.0)).text_color(rgb(0x777777)).child(text(row.number.clone())))
+    dashboard_columns(DASHBOARD_ROW_HEIGHT).id_shared(row.row_id).border_color(rgb(0xEEEEEE)).bg(fill)
+        .child(div().w(.Px(120.0)).text_color(rgb(0x777777)).child(text_shared(row.number)))
         .child(div().flex_row().items_center().gap(10.0).w(.Px(260.0))
             .child(div().flex_shrink_0().items_center().justify_center().w(.Px(28.0)).h(.Px(28.0)).rounded(14.0).bg(rgb(row.avatar))
-                .text_color(rgb(0xFFFFFF)).child(text(row.initials.clone()).font_size(px(11.0))))
-            .child(text(row.customer.clone())))
+                .text_color(rgb(0xFFFFFF)).child(text_shared(row.initials).font_size(px(11.0))))
+            .child(text_shared(row.customer)))
         .child(div().w(.Px(140.0)).child(div().h(.Px(22.0)).px(10.0).rounded(11.0).bg(rgb(0xE0F2FE)).text_color(rgb(0x0369A1))
-            .child(text(row.status.clone()).font_size(px(12.0)))))
+            .child(text_shared(row.status).font_size(px(12.0)))))
         .child(div().w(.Px(200.0)).child(div().w(.Px(160.0)).h(.Px(6.0)).rounded(3.0).bg(rgb(0xE5E7EB))
             .child(div().h_full().w(.Px(160.0 * row.progress)).rounded(3.0).bg(rgb(0x6366F1)))))
-        .child(div().flex_1().justify_end().child(text(row.amount.clone())))
+        .child(div().flex_1().justify_end().child(text_shared(row.amount)))
 }
 
 priv fn dashboard_row_ui(row: DashboardRow, hovered: bool, selected: bool, mut ui: Ui) -> Div {
-    let id = row.id
     let fill = if hovered || selected { rgb(0xF5F5FF) } else { rgb(0xFFFFFF) }
-    dashboard_columns(DASHBOARD_ROW_HEIGHT).id(ElementId.new("dashboard.row.$id")).border_color(rgb(0xEEEEEE)).bg(fill)
-        .push(div().w(.Px(120.0)).text_color(rgb(0x777777)).push(text(row.number.clone()), mut ui), mut ui)
+    dashboard_columns(DASHBOARD_ROW_HEIGHT).id_shared(row.row_id).border_color(rgb(0xEEEEEE)).bg(fill)
+        .push(div().w(.Px(120.0)).text_color(rgb(0x777777)).push_text(row.number, mut ui), mut ui)
         .push(div().flex_row().items_center().gap(10.0).w(.Px(260.0))
             .push(div().flex_shrink_0().items_center().justify_center().w(.Px(28.0)).h(.Px(28.0)).rounded(14.0).bg(rgb(row.avatar))
-                .text_color(rgb(0xFFFFFF)).push(text(row.initials.clone()).font_size(px(11.0)), mut ui), mut ui)
-            .push(text(row.customer.clone()), mut ui), mut ui)
+                .text_color(rgb(0xFFFFFF)).push_text_sized(row.initials, px(11.0), mut ui), mut ui)
+            .push_text(row.customer, mut ui), mut ui)
         .push(div().w(.Px(140.0)).push(div().h(.Px(22.0)).px(10.0).rounded(11.0).bg(rgb(0xE0F2FE)).text_color(rgb(0x0369A1))
-            .push(text(row.status.clone()).font_size(px(12.0)), mut ui), mut ui), mut ui)
+            .push_text_sized(row.status, px(12.0), mut ui), mut ui), mut ui)
         .push(div().w(.Px(200.0)).push(div().w(.Px(160.0)).h(.Px(6.0)).rounded(3.0).bg(rgb(0xE5E7EB))
             .push(div().h_full().w(.Px(160.0 * row.progress)).rounded(3.0).bg(rgb(0x6366F1)), mut ui), mut ui), mut ui)
-        .push(div().flex_1().justify_end().push(text(row.amount.clone()), mut ui), mut ui)
+        .push(div().flex_1().justify_end().push_text(row.amount, mut ui), mut ui)
 }
 
 pub fn DashboardTable.view_ui(table: DashboardTable, mut ui: Ui) -> Div {
