@@ -106,4 +106,11 @@ test "fast draw bands preserve painter order across overlapping and disjoint lan
     assert fast_band_place(mut bands, 0, r1, no_clip, false) == 1
     assert fast_band_place(mut bands, 5, r1, no_clip, false) == 1
     assert fast_band_place(mut bands, 2, r1, no_clip, false) == 2
+    let deep = FastDrawBands {}
+    let last_band: u32 = 0
+    for _ in 0..270 {
+        let _ = fast_band_place(mut deep, 5, r1, no_clip, false)
+        last_band = fast_band_place(mut deep, 0, r1, no_clip, false)
+    }
+    assert last_band == 255
 }

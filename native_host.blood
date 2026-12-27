@@ -116,6 +116,7 @@ priv fn fast_band_place(mut db: FastDrawBands, lane: u8, rect: ui.Rect, clip: ui
             break
         }
     }
+    if target > 255 { target = 255 }
     if db.bands.len() <= target {
         db.bands.reserve(target + 1 - db.bands.len())
         while db.bands.len() <= target { db.bands.push(BandState {}) }
