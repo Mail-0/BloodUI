@@ -288,7 +288,7 @@ pub fn RealisticWorkspace.register_assets(mut native: NativeWindow) -> () needs 
     let _ = native.register_svg_bytes("workspace.file", WORKSPACE_FILE_SVG, 14, 14)?
 }
 
-pub fn RealisticBench.open() -> RealisticBench fails { AppError, WindowError } {
+pub fn RealisticBench.open() -> RealisticBench fails { AppError, WindowError, FontError } {
     let cx = TestAppContext.new()
     errdefer cx.close()
     let id = open_bench_window(mut cx, "BloodUI realistic_ui")?

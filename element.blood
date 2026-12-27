@@ -36,11 +36,12 @@ pub trait IntoElement {
     fn into_element(move item: Self) -> AnyElement
 
     fn request_layout(move item: Self, mut tree: LayoutTree) -> ElementLayout fails { LayoutError } {
-        request_element(IntoElement.into_element(move item), mut tree, TextSystem.new())?
+        let system = TextSystem.new()
+        request_element(IntoElement.into_element(move item), mut tree, mut system)?
     }
 
-    fn request_layout_with_text_system(move item: Self, mut tree: LayoutTree, system: TextSystem) -> ElementLayout fails { LayoutError } {
-        request_element(IntoElement.into_element(move item), mut tree, system)?
+    fn request_layout_with_text_system(move item: Self, mut tree: LayoutTree, mut system: TextSystem) -> ElementLayout fails { LayoutError } {
+        request_element(IntoElement.into_element(move item), mut tree, mut system)?
     }
 }
 
@@ -108,12 +109,17 @@ priv struct ElementText {
     priv lines: Vec<ShapedLine>
 }
 
-priv fn shape_element_text(element: TextElement, system: TextSystem) -> ElementText {
+priv fn shape_element_text(element: TextElement, mut system: TextSystem) -> ElementText {
     let lines: Vec<ShapedLine> = []
     if !element.content.is_empty() {
-        for line in element.content.split("\n") {
-            let runs: Vec<FontRun> = [FontRun { len: line.len(), font: element.font.clone(), underline: element.underline }]
-            lines.push(system.shape_line(line, element.font_size, runs))
+        if !element.content.contains("\n") {
+            let runs: Vec<FontRun> = [FontRun { len: element.content.len(), font: element.font.clone(), underline: element.underline }]
+            lines.push(system.shape_line(element.content, element.font_size, runs))
+        } else {
+            for line in element.content.split("\n") {
+                let runs: Vec<FontRun> = [FontRun { len: line.len(), font: element.font.clone(), underline: element.underline }]
+                lines.push(system.shape_line(line, element.font_size, runs))
+            }
         }
     }
     ElementText { content: element.content.clone(), lines }
@@ -150,11 +156,11 @@ pub struct ElementLayout {
     priv anchor: Option<AnchorPlacement> = .None
 }
 
-priv fn request_element(move element: AnyElement, mut tree: LayoutTree, system: TextSystem) -> ElementLayout fails { LayoutError } {
+priv fn request_element(move element: AnyElement, mut tree: LayoutTree, mut system: TextSystem) -> ElementLayout fails { LayoutError } {
     match move element {
-        .Div(div) => request_div(move div, mut tree, system)?
+        .Div(div) => request_div(move div, mut tree, mut system)?
         .Text(text) => {
-            let shaped = shape_element_text(text, system)
+            let shaped = shape_element_text(text, mut system)
             let TextElement { element_id, style, .. } = move text
             let (min, max) = text_intrinsic(shaped)
             let layout_id = tree.add_measured_leaf(style.layout.clone(), min, max)
@@ -168,7 +174,7 @@ priv fn request_element(move element: AnyElement, mut tree: LayoutTree, system: 
         .Svg(svg) => request_sprite(move svg.sprite, true, mut tree)
         .Anchored(anchored) => {
             let Anchored { placement, container } = move anchored
-            let requested = request_div(move container, mut tree, system)?
+            let requested = request_div(move container, mut tree, mut system)?
             requested.anchor = .Some(placement)
             requested
         }
@@ -305,9 +311,19 @@ priv fn paint_text(shaped: ElementText, origin: Point<Pixels>, color: Rgba, opac
                 if start.is_none() { start = .Some(x) }
                 end = x + glyph.advance.value
                 if scene.native_text || (glyph.index < line.text.len() && text_break(line.text.byte(glyph.index))) { continue }
+                let sprite_bounds = if glyph.bitmap_size.width.value > 0.0 && glyph.bitmap_size.height.value > 0.0 {
+                    Bounds.new(
+                        point(px(x + glyph.bitmap_offset.x.value), px(y + line.ascent.value + glyph.bitmap_offset.y.value)),
+                        glyph.bitmap_size
+                    )
+                } else if glyph.tile.tile_id == 0 {
+                    continue
+                } else {
+                    Bounds.new(point(px(x), px(y + glyph.position.y.value)), size(glyph.advance, px(height)))
+                }
                 let order = scene.next_draw_order()
                 scene.insert_monochrome_sprite(MonochromeSprite {
-                    order, bounds: Bounds.new(point(px(x), px(y + glyph.position.y.value)), size(glyph.advance, px(height))),
+                    order, bounds: sprite_bounds,
                     tile: glyph.tile, color, opacity
                 })
             }
@@ -392,12 +408,13 @@ priv fn paint_with_deferred(move prepared: Prepaint, mut scene: Scene, mut defer
 
 pub fn Window.render<E: IntoElement>(mut window: Window, move element: E) -> PaintFrame fails { LayoutError, ElementError } {
     let tree = LayoutTree.new()
-    let requested = element.request_layout_with_text_system(mut tree, window.text_system())?
+    let requested = element.request_layout_with_text_system(mut tree, mut window.text_system)?
     let viewport = window.viewport_size()
     let _ = tree.compute_layout(requested.layout_id, size<AvailableSpace>(.Definite(viewport.width.value), .Definite(viewport.height.value)))?
     let prepared = requested.prepaint(tree, window)?
     let frame = paint_with_deferred(move prepared, mut window.scene, mut window.deferred)
     update_hitboxes(mut window, frame.hitboxes)
+    window.text_system.finish_frame()
     let _ = window.refresh()
     frame
 }
