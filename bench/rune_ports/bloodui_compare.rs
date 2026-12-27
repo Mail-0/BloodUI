@@ -489,7 +489,20 @@ impl WsState {
         self.cursor_col = offset;
         let ch = (b'a' + (step % 26) as u8) as char;
         self.lines[line].insert(offset, ch);
-        self.highlighted[line] = ws_highlight(&self.lines[line]);
+        let off = offset as u32;
+        let mut spans = self.highlighted[line].spans.to_vec();
+        for sp in &mut spans {
+            if sp.start >= off {
+                sp.start += 1;
+                sp.end += 1;
+            } else if sp.end >= off {
+                sp.end += 1;
+            }
+        }
+        self.highlighted[line] = HighlightedLine {
+            text: self.lines[line].clone(),
+            spans: Rc::from(spans),
+        };
         self.cursor_col += 1;
         self.completion = true;
         self.typed += 1;
