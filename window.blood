@@ -62,6 +62,13 @@ pub struct Window {
     priv key_down_handler: Option<fn(mut App, KeyDownEvent, Option<FocusId>) -> bool>
     priv ime_handler: Option<fn(mut App, ImeEvent, Option<FocusId>) -> bool> = .None
     priv ime_anchor: Option<Bounds<Pixels>> = .None
+    priv cursor: CursorStyle = .Default
+    priv menu_actions: Map<u32, str> = Map.new()
+    priv context_actions: Map<u32, str> = Map.new()
+    priv context_menu: Option<ContextMenu> = .None
+    priv drag: DragDropState = DragDropState.new()
+    priv key_up_handler: Option<fn(mut App, KeyUpEvent, Option<FocusId>) -> bool> = .None
+    priv a11y_action_handler: Option<fn(mut App, u64, u32) -> bool> = .None
 }
 
 pub fn Window.id(window: Window) -> WindowId { window.id }
@@ -223,6 +230,51 @@ pub fn Window.dispatch_action(window: Window, move name: str, mut app: App) -> A
     dispatch_focused_action(window.focus_map, move name, window.hitboxes, mut app)
 }
 
+pub fn Window.cursor(window: Window) -> CursorStyle { window.cursor }
+
+pub fn Window.set_cursor(mut window: Window, style: CursorStyle) -> bool {
+    if window.cursor == style { return false }
+    window.cursor = style
+    true
+}
+
+pub fn Window.set_menus(mut window: Window, bar: MenuBar) {
+    let CompiledMenu { actions, .. } = move compile_menu_bar(bar)
+    window.menu_actions = move actions
+}
+
+pub fn Window.show_context_menu(mut window: Window, move menu: ContextMenu) {
+    let CompiledMenu { actions, .. } = move compile_context_menu(menu)
+    window.context_actions = move actions
+    window.context_menu = .Some(move menu)
+}
+
+pub fn Window.context_menu(window: Window) -> Option<view ContextMenu> {
+    if window.context_menu is .Some(menu) { .Some(menu) } else { .None }
+}
+
+pub fn Window.dismiss_context_menu(mut window: Window) {
+    window.context_menu = .None
+    window.context_actions.clear()
+}
+
+pub fn Window.dispatch_menu_action(mut window: Window, id: u32, mut app: App) -> Option<ActionDispatch> {
+    if window.context_actions.lookup(id) is .Some(action) {
+        window.dismiss_context_menu()
+        return .Some(window.dispatch_action(move action, mut app))
+    }
+    let .Some(action) = window.menu_actions.lookup(id) else { return .None }
+    .Some(window.dispatch_action(move action, mut app))
+}
+
+pub fn Window.set_key_up_handler(mut window: Window, handler: Option<fn(mut App, KeyUpEvent, Option<FocusId>) -> bool>) {
+    window.key_up_handler = handler
+}
+
+pub fn Window.set_a11y_action_handler(mut window: Window, handler: Option<fn(mut App, u64, u32) -> bool>) {
+    window.a11y_action_handler = handler
+}
+
 pub fn Window.set_key_down_handler(mut window: Window, handler: Option<fn(mut App, KeyDownEvent, Option<FocusId>) -> bool>) {
     window.key_down_handler = handler
 }
@@ -313,6 +365,31 @@ pub fn Window.update_drag(window: Window, mut drag: DragDropState, position: Poi
     drag.update(position, window.hitboxes)
 }
 
+priv fn dispatch_external_drop(event: ExternalDropEvent, targets: Vec<Hitbox>, mut drag: DragDropState) -> Option<DropResult> {
+    match event {
+        .Enter { paths, position } => {
+            drag.start_external_files(paths.clone(), position)
+            drag.update(position, targets)
+        }
+        .Move { position } => {
+            if drag.external_paths().is_some() { drag.update(position, targets) }
+        }
+        .Drop { paths, position } => {
+            if !paths.is_empty() { drag.start_external_files(paths.clone(), position) }
+            if drag.external_paths().is_some() {
+                drag.update(position, targets)
+                return drag.complete()
+            }
+        }
+        .Leave => { if drag.external_paths().is_some() { drag.cancel() } }
+    }
+    .None
+}
+
+pub fn Window.dispatch_external_drop(window: Window, mut drag: DragDropState, event: ExternalDropEvent) -> Option<DropResult> {
+    dispatch_external_drop(event, window.hitboxes, mut drag)
+}
+
 priv fn update_hovered(mut window: Window, position: Point<Pixels>) {
     let hovered: Vec<HitboxId> = []
     let i = window.hitboxes.len()
@@ -320,6 +397,7 @@ priv fn update_hovered(mut window: Window, position: Point<Pixels>) {
         i -= 1
         if window.hitboxes[i].bounds.contains(position) { hovered.push(window.hitboxes[i].id) }
     }
+    window.cursor = if hovered.is_empty() { .Default } else { window.hitboxes[hovered[0].value].cursor }
     if !window.hovered_hitboxes.eq(hovered) {
         window.hovered_hitboxes = move hovered
         window.invalidate()
@@ -416,12 +494,117 @@ priv fn down_or_click_target(
     }
 }
 
+pub enum WindowEventDispatch {
+    Mouse(MouseDispatch)
+    Key(KeyDispatch)
+    Action(ActionDispatch)
+    Drop(DropResult)
+    Handled(bool)
+}
+
+pub fn Window.dispatch_event(mut window: Window, move event: NativeEvent, mut app: App) -> WindowEventDispatch fails { WindowError } {
+    match move event {
+        .Mouse(mouse) => .Mouse(window.dispatch_mouse(mouse, mut app))
+        .KeyDown(key) => .Key(window.dispatch_key_down(key, mut app))
+        .KeyUp(key) => {
+            if window.key_up_handler is .Some(handler) { .Handled(handler(mut app, key, window.focused())) }
+            else { .Handled(false) }
+        }
+        .Ime(ime) => .Handled(window.dispatch_ime_event(ime, mut app))
+        .Resize(extent) => .Handled(window.resize(extent)?)
+        .ScaleChange(scale) => .Handled(window.set_scale_factor(scale)?)
+        .MenuAction(id) => {
+            if window.dispatch_menu_action(id, mut app) is .Some(action) { .Action(move action) }
+            else { .Handled(false) }
+        }
+        .A11yAction { node_id, action } => {
+            if window.a11y_action_handler is .Some(handler) { .Handled(handler(mut app, node_id, action)) }
+            else { .Handled(false) }
+        }
+        .ExternalDrop(drop) => {
+            if dispatch_external_drop(drop, window.hitboxes, mut window.drag) is .Some(result) { .Drop(move result) }
+            else { .Handled(false) }
+        }
+        .Focus(false) => {
+            window.blur()
+            window.dismiss_context_menu()
+            window.drag.cancel()
+            .Handled(true)
+        }
+        .Focus(true) | .Close => .Handled(false)
+    }
+}
+
+pub struct WindowManager {
+    priv windows: Vec<Window> = []
+    priv next_id: u64 = 0
+    priv focused: Option<WindowId> = .None
+}
+
+pub fn WindowManager.new() -> WindowManager { WindowManager {} }
+
+priv fn WindowManager.index(manager: WindowManager, id: WindowId) -> Option<u64> {
+    for i in 0..manager.windows.len() {
+        if manager.windows[i].id() == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn WindowManager.window(manager: WindowManager, id: WindowId) -> Option<view Window> {
+    let .Some(i) = manager.index(id) else { return .None }
+    manager.windows.get_view(i)
+}
+
+pub fn WindowManager.update_window<T>(mut manager: WindowManager, id: WindowId, update: |mut Window| -> T from {} fails E) -> T fails { WindowError, E } {
+    let .Some(i) = manager.index(id) else { fail .MissingWindow }
+    update(mut manager.windows[i])?
+}
+
+pub fn WindowManager.open_window(mut manager: WindowManager, options: WindowOptions) -> WindowId fails { WindowError } {
+    let id = WindowId { value: manager.next_id }
+    let window = Window.new(id, options)?
+    manager.windows.push(move window)
+    manager.next_id += 1
+    id
+}
+
+pub fn WindowManager.close_window(mut manager: WindowManager, id: WindowId) -> bool {
+    let .Some(i) = manager.index(id) else { return false }
+    if manager.focused == .Some(id) { manager.focused = .None }
+    (try manager.windows.remove(i)) is .Ok(_)
+}
+
+pub fn WindowManager.focused_window(manager: WindowManager) -> Option<WindowId> { manager.focused }
+
+pub fn WindowManager.focus_window(mut manager: WindowManager, id: WindowId) -> bool {
+    if manager.index(id).is_none() { return false }
+    if manager.focused == .Some(id) { return true }
+    if manager.focused is .Some(previous) {
+        if manager.index(previous) is .Some(i) { manager.windows[i].blur() }
+    }
+    manager.focused = .Some(id)
+    true
+}
+
+pub fn WindowManager.dispatch_event(mut manager: WindowManager, id: WindowId, move event: NativeEvent, mut app: App) -> WindowEventDispatch fails { WindowError } {
+    let .Some(i) = manager.index(id) else { fail .MissingWindow }
+    if event is .Close { return .Handled(manager.close_window(id)) }
+    if event is .Focus(true) { return .Handled(manager.focus_window(id)) }
+    if event is .Focus(false) && manager.focused == .Some(id) { manager.focused = .None }
+    manager.windows[i].dispatch_event(move event, mut app)?
+}
+
 pub service PlatformHost {
     fn open(id: WindowId, options: WindowOptions) -> Window fails { WindowError }
     fn resize(mut window: Window, viewport: Size<Pixels>) -> bool fails { WindowError }
     fn refresh(mut window: Window) -> bool
     fn write_clipboard(mut clipboard: Clipboard, move text: str)
     fn read_clipboard(clipboard: Clipboard) -> Option<str>
+    fn set_cursor(mut window: Window, style: CursorStyle) -> bool
+    fn set_menus(mut window: Window, bar: MenuBar)
+    fn show_context_menu(mut window: Window, move menu: ContextMenu)
+    fn open_file_dialog(options: FileDialogOptions) -> Option<Vec<str>>
+    fn save_file_dialog(options: FileDialogOptions) -> Option<str>
 }
 
 pub layer HeadlessHost: PlatformHost {
@@ -442,4 +625,14 @@ pub layer HeadlessHost: PlatformHost {
     }
 
     fn read_clipboard(clipboard: Clipboard) -> Option<str> { clipboard.read_text() }
+
+    fn set_cursor(mut window: Window, style: CursorStyle) -> bool { window.set_cursor(style) }
+
+    fn set_menus(mut window: Window, bar: MenuBar) { window.set_menus(bar) }
+
+    fn show_context_menu(mut window: Window, move menu: ContextMenu) { window.show_context_menu(move menu) }
+
+    fn open_file_dialog(options: FileDialogOptions) -> Option<Vec<str>> { .None }
+
+    fn save_file_dialog(options: FileDialogOptions) -> Option<str> { .None }
 }

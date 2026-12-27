@@ -331,8 +331,22 @@ pub enum NativeEvent {
     KeyUp(KeyUpEvent)
     Ime(ImeEvent)
     Resize(Size<Pixels>)
+    ScaleChange(f32)
     Focus(bool)
+    MenuAction(u32)
+    A11yAction { node_id: u64, action: u32 }
+    ExternalDrop(ExternalDropEvent)
     Close
+}
+
+pub fn native_cursor(style: CursorStyle) -> ui.PointerCursor {
+    match style {
+        .Default | .Crosshair | .Move | .NotAllowed => .Default
+        .Pointer | .Grab | .Grabbing => .Pointer
+        .Text => .Text
+        .ResizeHorizontal => .ResizeEW
+        .ResizeVertical => .ResizeNS
+    }
 }
 
 priv fn native_key(code: i32, modifiers: Modifiers) -> Option<Keystroke> {
@@ -415,6 +429,8 @@ pub fn translate_host_event(ev: ui.engine.HostEvent, scale_factor: f32, ime_text
         ui.engine.EV_RESIZE => if ev.a < 0 || ev.b < 0 { .None } else { .Some(.Resize(size(px(ev.a.to_f32() * scale), px(ev.b.to_f32() * scale)))) }
         ui.engine.EV_FOCUS => .Some(.Focus(true))
         ui.engine.EV_BLUR => .Some(.Focus(false))
+        ui.engine.EV_MENU => .Some(.MenuAction(ev.a.to_u32()))
+        ui.engine.EV_A11Y_ACTION => .Some(.A11yAction { node_id: ui.engine.a11y_event_id(ev).bits, action: ev.mods })
         ui.engine.EV_QUIT => .Some(.Close)
         _ => .None
     }
@@ -444,6 +460,9 @@ pub linear struct NativeWindow {
     pub window: Window
     priv pointer: Point<Pixels>
     priv left_pressed: bool = false
+    priv sent_cursor: Option<ui.PointerCursor> = .None
+    priv a11y_ids: Vec<u64> = []
+    priv a11y_focus: Option<u64> = .None
 }
 
 pub fn NativeWindow.open(id: WindowId, options: WindowOptions) -> NativeWindow needs { ui.WindowHost } fails { WindowError, NativeWindowError } {
@@ -490,6 +509,86 @@ pub fn NativeWindow.ime_anchor_rect(native: NativeWindow) -> Option<Bounds<Pixel
     native.window.ime_anchor_rect()
 }
 
+pub fn NativeWindow.display_metrics(native: NativeWindow) -> Option<ui.DisplayMetrics> needs { ui.WindowHost } {
+    if native.handle == 0 { return .None }
+    let slot: [ui.DisplayMetrics; 1] = [ui.DisplayMetrics.zero()]
+    if ui.WindowHost.window_display(native.handle, mut slot) == 1 { .Some(slot[0]) } else { .None }
+}
+
+pub fn NativeWindow.sync_scale_factor(mut native: NativeWindow) -> Option<f32> needs { ui.WindowHost } {
+    if native.handle == 0 { return .None }
+    let backing = if native.display_metrics() is .Some(display) { display.scale } else { 1.0 }
+    let scale = backing * ui.WindowHost.ui_scale(native.handle)
+    if !scale.is_finite() || scale <= 0.0 { return .None }
+    let old = native.window.scale_factor()
+    if !(native.window.set_scale_factor(scale) ?? false) { return .None }
+    let ratio = scale / old
+    let viewport = native.window.viewport_size()
+    let _ = native.window.resize(size(px(viewport.width.value * ratio), px(viewport.height.value * ratio))) ?? false
+    native.pointer = point(px(native.pointer.x.value * ratio), px(native.pointer.y.value * ratio))
+    .Some(scale)
+}
+
+pub fn NativeWindow.set_cursor(mut native: NativeWindow, style: CursorStyle) -> bool needs { ui.WindowHost } {
+    if native.handle == 0 { return false }
+    let cursor = native_cursor(style)
+    if native.sent_cursor != .Some(cursor) {
+        if ui.WindowHost.set_cursor(native.handle, cursor.raw()) != 1 { return false }
+        native.sent_cursor = .Some(cursor)
+    }
+    let _ = native.window.set_cursor(style)
+    true
+}
+
+pub fn NativeWindow.sync_a11y(mut native: NativeWindow, root: A11yNode) -> bool needs { ui.WindowHost } {
+    if native.handle == 0 { return false }
+    let tree = compile_a11y_tree(root, native.a11y_ids, native.a11y_focus, native.window.scale_factor())
+    if ui.WindowHost.a11y_update(native.handle, tree.nodes.view_of(), tree.removed.view_of(), tree.text_bytes.view_of(),
+        tree.focus_id, if tree.focus_changed { 1 } else { 0 }) != 1 { return false }
+    native.a11y_ids.clear()
+    for node in tree.nodes { native.a11y_ids.push(node.id) }
+    native.a11y_focus = if tree.focus_id == 0 { .None } else { .Some(tree.focus_id) }
+    true
+}
+
+pub fn NativeWindow.announce_a11y(native: NativeWindow, text: str, polite: bool) -> bool needs { ui.WindowHost } {
+    if native.handle == 0 || text.is_empty() { return false }
+    let bytes = ui.engine.shell_bytes(text)
+    ui.WindowHost.a11y_announce(native.handle, bytes.view_of(), if polite { 1 } else { 0 }) == 1
+}
+
+priv fn run_file_dialog(args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(args[0])
+    for i in 1..args.len() { std.sys.arg(mut cmd, args[i]) }
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    if ran is .Some(output) { .Some(move output.stdout) } else { .None }
+}
+
+pub fn NativeWindow.open_file_dialog(platform: NativePlatform, options: FileDialogOptions) -> Option<Vec<str>> needs { std.sys.Process } {
+    let .Some(stdout) = run_file_dialog(file_dialog_open_command(platform, options)) else { return .None }
+    if !options.multiple {
+        let .Some(path) = parse_single_file_dialog_output(stdout) else { return .None }
+        return .Some([move path])
+    }
+    let paths = parse_file_dialog_output(stdout)
+    if paths.is_empty() { .None } else { .Some(move paths) }
+}
+
+pub fn NativeWindow.save_file_dialog(platform: NativePlatform, options: FileDialogOptions) -> Option<str> needs { std.sys.Process } {
+    let .Some(stdout) = run_file_dialog(file_dialog_save_command(platform, options)) else { return .None }
+    parse_single_file_dialog_output(stdout)
+}
+
+pub fn NativeWindow.dispatch_event(mut native: NativeWindow, move event: NativeEvent, mut app: App) -> WindowEventDispatch needs { ui.WindowHost } fails { WindowError } {
+    if event is .Close { return .Handled(close_native_host(mut native)) }
+    let result = native.window.dispatch_event(move event, mut app)?
+    if result is .Mouse(_) {
+        let style = native.window.cursor()
+        let _ = native.set_cursor(style)
+    }
+    result
+}
+
 pub fn NativeWindow.poll_events(mut native: NativeWindow, wait_ms: u64) -> Vec<NativeEvent> needs { ui.WindowHost } {
     let woken = consume_native_wakeup(mut native)
     if native.handle == 0 { return [] }
@@ -507,6 +606,7 @@ priv fn consume_native_wakeup(mut native: NativeWindow) -> bool {
 
 priv fn dispatch_native_events(mut native: NativeWindow, raw: [ui.engine.HostEvent]) -> Vec<NativeEvent> needs { ui.WindowHost } {
     let events: Vec<NativeEvent> = []
+    if native.sync_scale_factor() is .Some(scale) { events.push(.ScaleChange(scale)) }
     for i in 0..raw.len() {
         let ev = raw[i]
         if ev.kind == ui.engine.EV_TICK {
@@ -568,6 +668,104 @@ priv fn drain_native_tasks(mut native: NativeWindow, mut app: App) {
     }
 }
 
+pub linear struct NativeApp {
+    pub app: App
+    priv windows: Vec<NativeWindow>
+    priv next_id: u64
+    priv focused: Option<WindowId>
+}
+
+pub fn NativeApp.new() -> NativeApp {
+    NativeApp { app: App.new(), windows: Vec.new_linear(), next_id: 0, focused: .None }
+}
+
+priv fn NativeApp.index(native: NativeApp, id: WindowId) -> Option<u64> {
+    let windows = native.windows.view_linear()
+    for i in 0..windows.len() {
+        if windows[i].window.id() == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn NativeApp.window(native: NativeApp, id: WindowId) -> Option<view NativeWindow> {
+    let .Some(i) = native.index(id) else { return .None }
+    .Some(native.windows[i])
+}
+
+pub fn NativeApp.update_window<T>(mut native: NativeApp, id: WindowId, update: |mut NativeWindow| -> T from {} fails E) -> T fails { WindowError, E } {
+    let .Some(i) = native.index(id) else { fail .MissingWindow }
+    update(mut native.windows[i])?
+}
+
+pub fn NativeApp.open_window(mut native: NativeApp, options: WindowOptions) -> WindowId needs { ui.WindowHost } fails { WindowError, NativeWindowError } {
+    let id = WindowId { value: native.next_id }
+    let window = NativeWindow.open(id, options)?
+    native.windows.push_linear(move window)
+    native.next_id += 1
+    id
+}
+
+pub fn NativeApp.close_window(mut native: NativeApp, id: WindowId) -> bool needs { ui.WindowHost } {
+    let .Some(i) = native.index(id) else { return false }
+    let window = native.windows.swap_remove(i) catch { std.NotFound => return false }
+    if move window.close() is .Err(open_window) {
+        native.windows.push_linear(move open_window)
+        return false
+    }
+    if native.focused == .Some(id) { native.focused = .None }
+    true
+}
+
+pub fn NativeApp.close(move native: NativeApp) -> bool needs { ui.WindowHost } {
+    let NativeApp { app, windows, .. } = move native
+    let closed = true
+    for window in move windows {
+        if move window.close() is .Err(open_window) {
+            let NativeWindow { wakeup, .. } = move open_window
+            set_native_wakeup_host(wakeup, 0)
+            wakeup.close()
+            closed = false
+        }
+    }
+    app.close()
+    closed
+}
+
+pub fn NativeApp.focused_window(native: NativeApp) -> Option<WindowId> { native.focused }
+
+pub fn NativeApp.focus_window(mut native: NativeApp, id: WindowId) -> bool {
+    if native.index(id).is_none() { return false }
+    if native.focused == .Some(id) { return true }
+    if native.focused is .Some(previous) {
+        if native.index(previous) is .Some(i) { native.windows[i].window.blur() }
+    }
+    native.focused = .Some(id)
+    true
+}
+
+pub fn NativeApp.poll_events(mut native: NativeApp, id: WindowId, wait_ms: u64) -> Vec<NativeEvent> needs { ui.WindowHost } fails { WindowError } {
+    let .Some(i) = native.index(id) else { fail .MissingWindow }
+    native.windows[i].poll_app_events(mut native.app, wait_ms)
+}
+
+pub fn NativeApp.set_cursor(mut native: NativeApp, id: WindowId, style: CursorStyle) -> bool needs { ui.WindowHost } fails { WindowError } {
+    let .Some(i) = native.index(id) else { fail .MissingWindow }
+    native.windows[i].set_cursor(style)
+}
+
+pub fn NativeApp.sync_a11y(mut native: NativeApp, id: WindowId, root: A11yNode) -> bool needs { ui.WindowHost } fails { WindowError } {
+    let .Some(i) = native.index(id) else { fail .MissingWindow }
+    native.windows[i].sync_a11y(root)
+}
+
+pub fn NativeApp.dispatch_event(mut native: NativeApp, id: WindowId, move event: NativeEvent) -> WindowEventDispatch needs { ui.WindowHost } fails { WindowError } {
+    let .Some(i) = native.index(id) else { fail .MissingWindow }
+    if event is .Close { return .Handled(native.close_window(id)) }
+    if event is .Focus(true) { return .Handled(native.focus_window(id)) }
+    if event is .Focus(false) && native.focused == .Some(id) { native.focused = .None }
+    native.windows[i].dispatch_event(move event, mut native.app)?
+}
+
 pub fn NativeWindow.upload_bitmap(native: NativeWindow, bitmap: DecodedBitmap) -> SpriteAsset needs { ui.WindowHost } fails { AssetError } {
     let w = bitmap.width.to_u64()
     let h = bitmap.height.to_u64()
@@ -616,12 +814,19 @@ pub fn NativeWindow.measure_text(native: NativeWindow, text: str, font_size: Pix
     px(ui.WindowHost.measure_text(native.handle, bytes.view_of(), font_size.value / scale, native_face(font).to_u64(), family.view_of()) * scale)
 }
 
-pub fn NativeWindow.close(move native: NativeWindow) -> Result<(), NativeWindow> needs { ui.WindowHost } {
+priv fn close_native_host(mut native: NativeWindow) -> bool needs { ui.WindowHost } {
     set_native_wakeup_host(native.wakeup, 0)
     if native.handle != 0 && ui.WindowHost.close(native.handle) != 0 {
         set_native_wakeup_host(native.wakeup, native.handle)
-        return .Err(move native)
+        return false
     }
+    native.handle = 0
+    native.window.clear_ime_anchor_rect()
+    true
+}
+
+pub fn NativeWindow.close(move native: NativeWindow) -> Result<(), NativeWindow> needs { ui.WindowHost } {
+    if !close_native_host(mut native) { return .Err(move native) }
     let NativeWindow { wakeup, .. } = move native
     wakeup.close()
     .Ok(())
