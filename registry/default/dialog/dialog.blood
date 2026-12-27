@@ -55,11 +55,17 @@ pub fn Dialog.into_div(move dialog: Dialog) -> bloodui.Div {
         .children(move contents)
     panel = bloodui.Styled.shadow(move panel, shadow)
 
+    let backdrop_id = match element_id {
+        .Some(id) => "${id}.backdrop"
+        .None => "dialog.backdrop"
+    }
+
     if element_id is .Some(id) {
         panel = panel.id(bloodui.ElementId.new(move id))
     }
 
     bloodui.div()
+        .id(bloodui.ElementId.new(move backdrop_id))
         .absolute()
         .top(.Px(0.0))
         .left(.Px(0.0))
