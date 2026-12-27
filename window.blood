@@ -302,13 +302,27 @@ priv fn update_hovered(mut window: Window, position: Point<Pixels>) {
 
 priv fn update_hitboxes(mut window: Window, hitboxes: Vec<Hitbox>) {
     if window.pressed is .Some(id) {
-        if id.value >= hitboxes.len() || window.hitboxes[id.value].element_id.is_none() ||
-            window.hitboxes[id.value].element_id != hitboxes[id.value].element_id {
-            window.pressed = .None
-        }
+        window.pressed = find_pressed_hitbox(window.hitboxes[id.value], hitboxes)
     }
     window.hitboxes = hitboxes.clone()
     if window.pointer is .Some(position) { update_hovered(mut window, position) }
+}
+
+priv fn hitbox_focus(hitbox: Hitbox) -> Option<FocusHandle> {
+    if hitbox.interaction.get_view(0) is .Some(interaction) { return interaction.focus }
+    .None
+}
+
+priv fn find_pressed_hitbox(previous: Hitbox, hitboxes: Vec<Hitbox>) -> Option<HitboxId> {
+    let focus = hitbox_focus(previous)
+    for hitbox in hitboxes {
+        if previous.element_id.is_some() {
+            if previous.element_id == hitbox.element_id { return .Some(hitbox.id) }
+        } else if hitbox.element_id.is_none() && focus.is_some() && focus == hitbox_focus(hitbox) {
+            return .Some(hitbox.id)
+        }
+    }
+    .None
 }
 
 pub fn Window.dispatch_mouse(mut window: Window, event: MouseEvent, mut app: App) -> MouseDispatch {

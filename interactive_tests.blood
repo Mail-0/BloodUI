@@ -114,3 +114,22 @@ test "redraw cancels an unnamed press rather than clicking a replacement at the 
     assert !window.dispatch_mouse(.Up(MouseUpEvent { position, button: .Left }), mut app).handled
     assert app.get_global<ElementEvents>()?.clicks == 0
 }
+
+test "redraw keeps an unnamed press when its tracked focus handle survives" {
+    let app = App.new()
+    defer app.close()
+    app.set_global(ElementEvents {})?
+    let window = Window.new(WindowId { value: 0 }, window_options(100.0, 100.0))?
+    let handle = window.add_focus(.None)?
+    let replacement = window.add_focus(.None)?
+    let position = point(px(5.0), px(5.0))
+    let _ = window.render(div().size_full().track_focus(handle).on_click(element_click))?
+    let _ = window.dispatch_mouse(.Down(MouseDownEvent { position, button: .Left }), mut app)
+    let _ = window.render(div().id(ElementId.new("wrapper")).size_full()
+        .child(div().size_full().track_focus(handle).on_click(element_click)))?
+    assert window.dispatch_mouse(.Up(MouseUpEvent { position, button: .Left }), mut app).handled
+    let _ = window.dispatch_mouse(.Down(MouseDownEvent { position, button: .Left }), mut app)
+    let _ = window.render(div().size_full().track_focus(replacement).on_click(element_click))?
+    assert !window.dispatch_mouse(.Up(MouseUpEvent { position, button: .Left }), mut app).handled
+    assert app.get_global<ElementEvents>()?.clicks == 1
+}
