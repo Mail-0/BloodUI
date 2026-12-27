@@ -561,7 +561,7 @@ priv fn emit_native_highlight_span(
         scene.insert_text_run(TextRun {
             order,
             bounds: Bounds.new(point(px(origin.x.value + left), px(y)), size(px(right - left), px(height))),
-            text: line.text[start..end].clone(), font: run.font.clone(), font_size: line.font_size, color, opacity
+            text: native_span_text(line.text, start, end, run.direction), font: run.font.clone(), font_size: line.font_size, color, opacity
         })
     }
     if do_underline {
@@ -572,6 +572,18 @@ priv fn emit_native_highlight_span(
             color, thickness, opacity
         })
     }
+}
+
+priv fn native_span_text(text: str, start: u64, end: u64, direction: TextDirection) -> str {
+    if direction == .Ltr { return text[start..end].clone() }
+    let out = std.text.Builder.new()
+    let index = start
+    while index < end {
+        let cp = scalar_value(text, index)
+        let _ = out.push_scalar(mirrored_codepoint(cp))
+        index += utf8_length(cp)
+    }
+    out.finish()
 }
 
 priv fn paint_shaped_line_highlighted(
