@@ -217,6 +217,21 @@ test "OpenType shaping preserves the positive advance of a spacing vowel mark" {
     assert line.width == line.runs[0].glyphs[0].advance
 }
 
+test "single-line carets interpolate interior grapheme boundaries of a ligature" {
+    let system = TextSystem.new()
+    let line = system.shape_line("ffi", px(20.0), [])
+    let glyph = line.runs[0].glyphs[0]
+    glyph.cluster_len = 3
+    glyph.advance = line.width
+    line.runs[0].glyphs = [glyph]
+    assert line.x_for_index(1) == px(10.0) && line.x_for_index(2) == px(20.0)
+    assert line.closest_index_for_x(px(9.0)) == 1 && line.closest_index_for_x(px(21.0)) == 2
+    line.direction = .Rtl
+    line.runs[0].direction = .Rtl
+    assert line.x_for_index(1) == px(30.0 * (1.0 - 1.0 / 3.0))
+    assert line.closest_index_for_x(px(21.0)) == 1 && line.closest_index_for_x(px(9.0)) == 2
+}
+
 test "system OpenType font shapes latin ligatures, kerns pairs, and attaches combining marks" {
     provide { std.sys.Host } {
         let path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"

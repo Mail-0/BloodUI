@@ -68,7 +68,7 @@ pub fn ShapedLine.x_for_index(line: ShapedLine, idx: u64) -> Pixels {
                 if glyph.advance.value == 0.0 { continue }
                 let end = glyph_end(line, glyph)
                 if glyph.index <= idx && idx < end {
-                    return px(if run.direction == .Rtl { glyph.position.x.value + glyph.advance.value } else { glyph.position.x.value })
+                    return px(glyph_caret_x(glyph, run.direction, glyph_caret_fraction(line.text, glyph.index, end, idx)))
                 }
                 if end <= idx && idx >= line.text.len() && end == line.text.len() {
                     end_pos = px(if run.direction == .Rtl { glyph.position.x.value } else { glyph.position.x.value + glyph.advance.value })
@@ -79,7 +79,13 @@ pub fn ShapedLine.x_for_index(line: ShapedLine, idx: u64) -> Pixels {
     }
     for run in line.runs {
         for glyph in run.glyphs {
-            if glyph.advance.value != 0.0 && glyph.index >= idx { return glyph.position.x }
+            if glyph.advance.value == 0.0 { continue }
+            if glyph.index >= idx { return glyph.position.x }
+            let end = glyph_end(line, glyph)
+            if idx < end {
+                let fraction = glyph_caret_fraction(line.text, glyph.index, end, idx)
+                if fraction > 0.0 { return px(glyph_caret_x(glyph, .Ltr, fraction)) }
+            }
         }
     }
     line.width
@@ -124,6 +130,13 @@ pub fn ShapedLine.closest_index_for_x(line: ShapedLine, x: Pixels) -> u64 {
                 let d1 = (x.value - glyph.position.x.value - glyph.advance.value).abs()
                 if d0 < distance { distance = d0; best = left }
                 if d1 < distance { distance = d1; best = right }
+                let boundary = next_glyph_grapheme(line.text, glyph.index, end)
+                while boundary < end {
+                    let candidate = glyph_caret_x(glyph, run.direction, glyph_caret_fraction(line.text, glyph.index, end, boundary))
+                    let d = (x.value - candidate).abs()
+                    if d < distance { distance = d; best = boundary }
+                    boundary = next_glyph_grapheme(line.text, boundary, end)
+                }
             }
         }
         return best
@@ -141,9 +154,43 @@ pub fn ShapedLine.closest_index_for_x(line: ShapedLine, x: Pixels) -> u64 {
             }
             previous = glyph.index
             previous_x = current
+            let end = glyph_end(line, glyph)
+            let boundary = next_glyph_grapheme(line.text, glyph.index, end)
+            while boundary < end {
+                let candidate = glyph_caret_x(glyph, .Ltr, glyph_caret_fraction(line.text, glyph.index, end, boundary))
+                if candidate >= x.value {
+                    return if candidate - x.value < x.value - previous_x { boundary } else { previous }
+                }
+                previous = boundary
+                previous_x = candidate
+                boundary = next_glyph_grapheme(line.text, boundary, end)
+            }
         }
     }
     if line.width.value - x.value < x.value - previous_x { line.text.len() } else { previous }
+}
+
+priv fn next_glyph_grapheme(text: str, start: u64, end: u64) -> u64 {
+    if end - start <= 1 || start >= text.len() || !text.is_char_boundary(start) { return end }
+    std.num.min(end, std.text.next_grapheme(text, start))
+}
+
+priv fn glyph_caret_fraction(text: str, start: u64, end: u64, index: u64) -> f32 {
+    if index <= start { return 0.0 }
+    let count: u64 = 1
+    let before: u64 = 0
+    let boundary = next_glyph_grapheme(text, start, end)
+    while boundary < end {
+        count += 1
+        if boundary <= index { before += 1 }
+        boundary = next_glyph_grapheme(text, boundary, end)
+    }
+    before.to_f32() / count.to_f32()
+}
+
+priv fn glyph_caret_x(glyph: ShapedGlyph, direction: TextDirection, fraction: f32) -> f32 {
+    let offset = if direction == .Rtl { 1.0 - fraction } else { fraction }
+    glyph.position.x.value + glyph.advance.value * offset
 }
 
 priv fn glyph_end(line: ShapedLine, glyph: ShapedGlyph) -> u64 {
