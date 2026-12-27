@@ -1167,7 +1167,8 @@ priv fn render_arena_node(
         }
     }
     let intersects_clip = bounds.intersects(clip)
-    if !intersects_clip && node.overflow != .Visible { return }
+    let has_shadows = rare_idx != ARENA_NONE && !arena.rare[rare_idx.to_u64()].shadows.is_empty()
+    if !intersects_clip && node.overflow != .Visible && !has_shadows { return }
     let has_elem_id = rare_idx != ARENA_NONE && arena.rare[rare_idx.to_u64()].element_id.is_some()
     if intersects_clip && (has_elem_id || node.cursor != .Default) {
         if intersect_bounds(bounds, clip) is .Some(hit_bounds) {
@@ -1186,63 +1187,60 @@ priv fn render_arena_node(
     let child_clip: Option<Bounds<Pixels>> = if node.overflow == .Visible { .Some(clip) } else { intersect_bounds(clip, bounds.inset_edges(border)) }
     let paint_clip: Option<Bounds<Pixels>> = if node.overflow == .Visible { .None } else { child_clip }
 
-    if intersects_clip {
-        if rare_idx != ARENA_NONE && !arena.rare[rare_idx.to_u64()].shadows.is_empty() {
-            for shadow in arena.rare[rare_idx.to_u64()].shadows {
-                commands.push(.Shadow { bounds, shadow, radius: node.corner_radius, opacity })
-                let sorigin = bounds.origin()
-                let sextent = bounds.size()
-                let spread = shadow.spread_radius.value
-                let order = scene.next_draw_order()
-                scene.insert_shadow(Shadow {
-                    order,
-                    bounds: Bounds.new(
-                        point(px(sorigin.x.value + shadow.offset.x.value - spread), px(sorigin.y.value + shadow.offset.y.value - spread)),
-                        size(px(sextent.width.value + spread * 2.0), px(sextent.height.value + spread * 2.0))
-                    ),
-                    color: shadow.color, blur_radius: shadow.blur_radius, corner_radius: node.corner_radius, opacity
-                })
-            }
-        }
-        if node.background.is_some() || node.border_color.is_some() {
-            commands.push(.Quad { bounds, background: node.background, border_color: node.border_color, border, radius: node.corner_radius, opacity })
+    if has_shadows {
+        for shadow in arena.rare[rare_idx.to_u64()].shadows {
+            commands.push(.Shadow { bounds, shadow, radius: node.corner_radius, opacity })
+            let sorigin = bounds.origin()
+            let sextent = bounds.size()
+            let spread = shadow.spread_radius.value
             let order = scene.next_draw_order()
-            scene.insert_quad(Quad {
-                order, bounds, background: node.background, border_color: node.border_color,
-                border_widths: border, corner_radii: Corners.all(node.corner_radius), opacity
+            scene.insert_shadow(Shadow {
+                order,
+                bounds: Bounds.new(
+                    point(px(sorigin.x.value + shadow.offset.x.value - spread), px(sorigin.y.value + shadow.offset.y.value - spread)),
+                    size(px(sextent.width.value + spread * 2.0), px(sextent.height.value + spread * 2.0))
+                ),
+                color: shadow.color, blur_radius: shadow.blur_radius, corner_radius: node.corner_radius, opacity
             })
         }
+    }
+    if !intersects_clip && node.overflow != .Visible { return }
+    if intersects_clip && (node.background.is_some() || node.border_color.is_some()) {
+        commands.push(.Quad { bounds, background: node.background, border_color: node.border_color, border, radius: node.corner_radius, opacity })
+        let order = scene.next_draw_order()
+        scene.insert_quad(Quad {
+            order, bounds, background: node.background, border_color: node.border_color,
+            border_widths: border, corner_radii: Corners.all(node.corner_radius), opacity
+        })
     }
     if paint_clip is .Some(cb) {
         commands.push(.PushClip { bounds: cb, radius: node.corner_radius })
         scene.push_content_mask(cb)
     }
-    if intersects_clip {
-        if node.cached_line_id != ARENA_NONE {
-            if node.overflow == .Visible || paint_clip.is_some() {
-                let line_id = node.cached_line_id.to_u64()
-                if !system.line_store[line_id].line.text.is_empty() {
-                    commands.push(.Text { bounds, content: system.line_store[line_id].line.text.clone(), color: text_color, opacity })
-                    if rare_idx != ARENA_NONE && arena.rare[rare_idx.to_u64()].hl_len > 0 {
-                        let hl_start = arena.rare[rare_idx.to_u64()].hl_start.to_u64()
-                        let hl_len = arena.rare[rare_idx.to_u64()].hl_len.to_u64()
-                        let _ = paint_shaped_line_highlighted(system.line_store[line_id].line, bounds.origin(), bounds.origin().y.value, text_color, opacity, arena.highlights, hl_start, hl_len, mut scene)
-                    } else {
-                        let _ = paint_shaped_line(system.line_store[line_id].line, bounds.origin(), bounds.origin().y.value, text_color, opacity, mut scene)
-                    }
+    if node.cached_line_id != ARENA_NONE {
+        if node.overflow == .Visible || paint_clip.is_some() {
+            let line_id = node.cached_line_id.to_u64()
+            if !system.line_store[line_id].line.text.is_empty() {
+                commands.push(.Text { bounds, content: system.line_store[line_id].line.text.clone(), color: text_color, opacity })
+                if rare_idx != ARENA_NONE && arena.rare[rare_idx.to_u64()].hl_len > 0 {
+                    let hl_start = arena.rare[rare_idx.to_u64()].hl_start.to_u64()
+                    let hl_len = arena.rare[rare_idx.to_u64()].hl_len.to_u64()
+                    let _ = paint_shaped_line_highlighted(system.line_store[line_id].line, bounds.origin(), bounds.origin().y.value, text_color, opacity, arena.highlights, hl_start, hl_len, mut scene)
+                } else {
+                    let _ = paint_shaped_line(system.line_store[line_id].line, bounds.origin(), bounds.origin().y.value, text_color, opacity, mut scene)
                 }
             }
-        } else if node.text_idx != ARENA_NONE {
-            let shaped = arena.texts[node.text_idx.to_u64()]
-            if !element_text_is_empty(shaped, system) && (node.overflow == .Visible || paint_clip.is_some()) {
-                commands.push(.Text { bounds, content: element_text_content(shaped, system), color: text_color, opacity })
-                paint_text(shaped, bounds.origin(), text_color, opacity, mut scene, system)
-            }
         }
-        if rare_idx != ARENA_NONE {
-            if arena.rare[rare_idx.to_u64()].extra is .Some(paint) && (node.overflow == .Visible || paint_clip.is_some()) {
-                paint_extra(paint, bounds, text_color, opacity, atlas, mut scene)
-            }
+    } else if node.text_idx != ARENA_NONE {
+        let shaped = arena.texts[node.text_idx.to_u64()]
+        if !element_text_is_empty(shaped, system) && (node.overflow == .Visible || paint_clip.is_some()) {
+            commands.push(.Text { bounds, content: element_text_content(shaped, system), color: text_color, opacity })
+            paint_text(shaped, bounds.origin(), text_color, opacity, mut scene, system)
+        }
+    }
+    if rare_idx != ARENA_NONE {
+        if arena.rare[rare_idx.to_u64()].extra is .Some(paint) && (node.overflow == .Visible || paint_clip.is_some()) {
+            paint_extra(paint, bounds, text_color, opacity, atlas, mut scene)
         }
     }
     if child_clip is .Some(next_clip) {
