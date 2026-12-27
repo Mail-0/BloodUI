@@ -364,8 +364,10 @@ impl Window {
             debug_assert_eq!(index + 1, targets.len());
         }
         ensure!(self.host.end(), "BloodUI did not finish frame");
-        ensure!(self.host.present(), "BloodUI did not present frame");
         self.targets = Rc::new(targets);
+        if !self.host.present() {
+            self.refresh();
+        }
         Ok(())
     }
 
