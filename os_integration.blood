@@ -16,8 +16,20 @@ pub fn Clipboard.read_platform_text(clipboard: Clipboard) -> Option<str> needs {
     PlatformHost.read_clipboard(clipboard)
 }
 
+pub enum DragPayload {
+    Internal(str)
+    ExternalFiles(Vec<str>)
+}
+
+pub enum ExternalDropEvent {
+    Enter { paths: Vec<str>, position: Point<Pixels> }
+    Move { position: Point<Pixels> }
+    Drop { paths: Vec<str>, position: Point<Pixels> }
+    Leave
+}
+
 pub struct DragDropState {
-    priv payload_key: Option<str>
+    priv payload: Option<DragPayload>
     priv position: Option<Point<Pixels>>
     priv target: Option<Hitbox>
 }
@@ -26,18 +38,31 @@ pub struct DropResult {
     pub payload_key: str
     pub position: Point<Pixels>
     pub target: Hitbox
+    pub external_paths: Vec<str> = []
 }
 
-pub fn DragDropState.new() -> DragDropState { DragDropState { payload_key: .None, position: .None, target: .None } }
+pub fn DragDropState.new() -> DragDropState { DragDropState { payload: .None, position: .None, target: .None } }
 
-pub fn DragDropState.is_dragging(state: DragDropState) -> bool { state.payload_key.is_some() }
+pub fn DragDropState.is_dragging(state: DragDropState) -> bool { state.payload.is_some() }
+pub fn DragDropState.payload(state: DragDropState) -> Option<DragPayload> { state.payload.clone() }
+pub fn DragDropState.external_paths(state: DragDropState) -> Option<view Vec<str>> {
+    if state.payload is .Some(.ExternalFiles(paths)) { .Some(paths) } else { .None }
+}
 pub fn DragDropState.position(state: DragDropState) -> Option<Point<Pixels>> { state.position }
 pub fn DragDropState.target(state: DragDropState) -> Option<view Hitbox> {
     if state.target is .Some(hitbox) { .Some(hitbox) } else { .None }
 }
 
 pub fn DragDropState.start(mut state: DragDropState, move payload_key: str, position: Point<Pixels>) {
-    state.payload_key = .Some(move payload_key)
+    state.payload = .Some(.Internal(move payload_key))
+    state.position = .Some(position)
+    state.target = .None
+}
+
+pub fn DragDropState.start_external_files(mut state: DragDropState, move paths: Vec<str>, position: Point<Pixels>) {
+    state.cancel()
+    if paths.is_empty() { return }
+    state.payload = .Some(.ExternalFiles(move paths))
     state.position = .Some(position)
     state.target = .None
 }
@@ -57,19 +82,22 @@ pub fn DragDropState.update(mut state: DragDropState, position: Point<Pixels>, t
 }
 
 pub fn DragDropState.cancel(mut state: DragDropState) {
-    state.payload_key = .None
+    state.payload = .None
     state.position = .None
     state.target = .None
 }
 
 pub fn DragDropState.complete(mut state: DragDropState) -> Option<DropResult> {
-    let payload = std.mem.take(mut state.payload_key)
+    let payload = std.mem.take(mut state.payload)
     let position = std.mem.take(mut state.position)
     let target = std.mem.take(mut state.target)
     let .Some(at) = position else { return .None }
-    let .Some(key) = move payload else { return .None }
+    let .Some(data) = move payload else { return .None }
     let .Some(hitbox) = move target else { return .None }
-    .Some(DropResult { payload_key: key, position: at, target: hitbox })
+    match move data {
+        .Internal(key) => .Some(DropResult { payload_key: key, position: at, target: hitbox })
+        .ExternalFiles(paths) => .Some(DropResult { payload_key: "", position: at, target: hitbox, external_paths: paths })
+    }
 }
 
 pub struct Menu {
@@ -81,6 +109,203 @@ pub enum MenuItem {
     Action { label: str, action: str }
     Separator
     Submenu(Menu)
+}
+
+pub struct MenuBar { pub menus: Vec<Menu> }
+
+pub struct ContextMenu {
+    pub position: Point<Pixels>
+    pub items: Vec<MenuItem>
+}
+
+pub struct CompiledMenu {
+    pub wire: Vec<u8>
+    pub actions: Map<u32, str>
+}
+
+priv const CONTEXT_MENU_FIRST_ID: u32 = 1073741824
+
+priv fn encode_menu_label(mut wire: Vec<u8>, label: str) {
+    let bytes: Vec<u8> = []
+    let i: u64 = 0
+    while i < label.len() {
+        let scalar = std.text.decode_char(label, i)
+        if scalar.len == 0 { break }
+        if !ui.tokens.is_hidden_or_control(scalar.c) {
+            if bytes.len() + scalar.len > ui.MAX_MENU_LABEL_BYTES { break }
+            for j in i..i + scalar.len { bytes.push(label.byte(j)) }
+        }
+        i += scalar.len
+    }
+    wire.push((bytes.len() & 255).to_u8())
+    wire.push((bytes.len() >> 8).to_u8())
+    for byte in bytes { wire.push(byte) }
+}
+
+priv fn encode_submenu(mut compiled: CompiledMenu, menu: Menu, first_id: u32, depth: u8, mut budget: u64) {
+    if depth >= ui.MAX_MENU_DEPTH || budget < 2 { return }
+    budget -= 2
+    compiled.wire.push(ui.MENU_TAG_SUBMENU_START)
+    encode_menu_label(mut compiled.wire, menu.label)
+    encode_menu_items(mut compiled, menu.items, first_id, depth + 1, mut budget)
+    compiled.wire.push(ui.MENU_TAG_SUBMENU_END)
+}
+
+priv fn encode_menu_items(mut compiled: CompiledMenu, items: Vec<MenuItem>, first_id: u32, depth: u8, mut budget: u64) {
+    for entry in items {
+        if budget == 0 { break }
+        match entry {
+            .Action { label, action } => {
+                budget -= 1
+                let id = first_id + compiled.actions.len().to_u32()
+                compiled.wire.push(ui.MENU_TAG_ITEM)
+                compiled.wire.push(ui.MENU_FLAG_ENABLED)
+                for offset in 0..4 { compiled.wire.push(((id >> (offset.to_u32() * 8)) & 255).to_u8()) }
+                encode_menu_label(mut compiled.wire, label)
+                compiled.actions.insert(id, action.clone())
+            }
+            .Separator => {
+                budget -= 1
+                compiled.wire.push(ui.MENU_TAG_LINE)
+            }
+            .Submenu(sub) => encode_submenu(mut compiled, sub, first_id, depth, mut budget)
+        }
+    }
+}
+
+pub fn compile_menu_bar(bar: MenuBar) -> CompiledMenu {
+    let compiled = CompiledMenu { wire: [ui.MENU_WIRE_VERSION], actions: Map.new() }
+    let budget = ui.MAX_MENU_NODES
+    for group in bar.menus { encode_submenu(mut compiled, group, 1, 0, mut budget) }
+    compiled
+}
+
+pub fn compile_context_menu(menu: ContextMenu) -> CompiledMenu {
+    let compiled = CompiledMenu { wire: [ui.MENU_WIRE_VERSION], actions: Map.new() }
+    let budget = ui.MAX_MENU_NODES
+    encode_menu_items(mut compiled, menu.items, CONTEXT_MENU_FIRST_ID, 0, mut budget)
+    compiled
+}
+
+pub struct FileFilter {
+    pub name: str
+    pub extensions: Vec<str>
+}
+
+pub struct FileDialogOptions {
+    pub title: Option<str> = .None
+    pub directory: Option<str> = .None
+    pub default_name: Option<str> = .None
+    pub filters: Vec<FileFilter> = []
+    pub multiple: bool = false
+    pub directories: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum NativePlatform { MacOS, Linux }
+
+priv fn file_extension(extension: str) -> str {
+    if extension.starts_with("*.") { extension[2..extension.len()].clone() }
+    else if extension.starts_with(".") { extension[1..extension.len()].clone() }
+    else { extension.clone() }
+}
+
+priv fn mac_file_dialog(options: FileDialogOptions, save: bool) -> Vec<str> {
+    let many = !save && options.multiple
+    let picker = if save { "choose file name" } else if options.directories { "choose folder" } else { "choose file" }
+    let args: Vec<str> = []
+    let script = std.text.Builder.new()
+    script.push_str("on run argv\nset picked to ${picker}")
+    if options.title is .Some(title) {
+        args.push(title.clone())
+        script.push_str(" with prompt (item ${args.len()} of argv)")
+    }
+    if options.directory is .Some(directory) {
+        args.push(directory.clone())
+        script.push_str(" default location (POSIX file (item ${args.len()} of argv))")
+    }
+    if save {
+        if options.default_name is .Some(name) {
+            args.push(name.clone())
+            script.push_str(" default name (item ${args.len()} of argv)")
+        }
+    } else if !options.directories {
+        let start = args.len() + 1
+        for filter in options.filters {
+            for ext in filter.extensions {
+                let extension = file_extension(ext)
+                if !extension.is_empty() { args.push(move extension) }
+            }
+        }
+        if start <= args.len() { script.push_str(" of type (items ${start} thru ${args.len()} of argv)") }
+    }
+    if many {
+        script.push_str(" with multiple selections allowed\nset paths to {}\nrepeat with entry in picked\nset end of paths to POSIX path of (contents of entry)\nend repeat\nset AppleScript's text item delimiters to linefeed\nreturn paths as text\nend run")
+    } else {
+        script.push_str("\nreturn POSIX path of picked\nend run")
+    }
+    let command: Vec<str> = ["osascript", "-e", script.finish(), "--"]
+    for arg in args { command.push(arg.clone()) }
+    command
+}
+
+priv fn linux_file_dialog(options: FileDialogOptions, save: bool) -> Vec<str> {
+    let command: Vec<str> = ["zenity", "--file-selection"]
+    if save {
+        command.push("--save")
+        command.push("--confirm-overwrite")
+    } else {
+        if options.directories { command.push("--directory") }
+        if options.multiple {
+            command.push("--multiple")
+            command.push("--separator=\n")
+        }
+    }
+    if options.title is .Some(title) { command.push("--title=${title}") }
+    let directory = options.directory.clone() ?? ""
+    let name = options.default_name.clone() ?? ""
+    if !directory.is_empty() || !name.is_empty() {
+        let separator = if directory.is_empty() || directory.ends_with("/") { "" } else { "/" }
+        command.push("--filename=${directory}${separator}${name}")
+    }
+    if save || !options.directories {
+        for filter in options.filters {
+            let rule = std.text.Builder.new()
+            rule.push_str("${filter.name} |")
+            let has_extensions = false
+            for ext in filter.extensions {
+                let extension = file_extension(ext)
+                if !extension.is_empty() {
+                    rule.push_str(" *.${extension}")
+                    has_extensions = true
+                }
+            }
+            if has_extensions { command.push("--file-filter=${rule.finish()}") }
+        }
+    }
+    command
+}
+
+pub fn file_dialog_open_command(platform: NativePlatform, options: FileDialogOptions) -> Vec<str> {
+    match platform {
+        .MacOS => mac_file_dialog(options, false)
+        .Linux => linux_file_dialog(options, false)
+    }
+}
+
+pub fn file_dialog_save_command(platform: NativePlatform, options: FileDialogOptions) -> Vec<str> {
+    match platform {
+        .MacOS => mac_file_dialog(options, true)
+        .Linux => linux_file_dialog(options, true)
+    }
+}
+
+pub fn parse_file_dialog_output(stdout: str) -> Vec<str> {
+    let paths: Vec<str> = []
+    for line in stdout.split("\n") {
+        if !line.trim().is_empty() { paths.push(line.clone()) }
+    }
+    paths
 }
 
 @derive(Copy, Eq)
@@ -167,4 +392,55 @@ pub fn A11yNode.focused_id(node: A11yNode) -> Option<u64> {
         if found.is_some() { return found }
     }
     .None
+}
+
+pub struct CompiledA11yTree {
+    pub nodes: Vec<ui.engine.A11yNode>
+    pub removed: Vec<u64>
+    pub text_bytes: Vec<u8>
+    pub focus_id: u64
+    pub focus_changed: bool
+}
+
+priv fn native_a11y_role(role: A11yRole) -> ui.engine.Role {
+    match role {
+        .Group | .Image | .Menu => .Group
+        .Window => .Dialog
+        .Button | .Link | .MenuItem => .Button
+        .Label => .Label
+        .TextInput => .TextField
+        .List => .List
+        .ListItem => .ListItem
+        .Checkbox => .Switch
+    }
+}
+
+priv fn append_a11y(mut tree: CompiledA11yTree, mut ids: Set<u64>, node: A11yNode, parent: u64, origin: Point<Pixels>, scale: f32) {
+    if node.id == 0 || ids.contains(node.id) { return }
+    let bounds = node.bounds
+    let at = bounds.origin()
+    let extent = bounds.size()
+    let label_at = tree.text_bytes.len().to_u32()
+    for i in 0..node.label.len() { tree.text_bytes.push(node.label.byte(i)) }
+    ids.insert(node.id)
+    if node.focused && tree.focus_id == 0 { tree.focus_id = node.id }
+    tree.nodes.push(ui.engine.A11yNode {
+        id: node.id, parent, x: (at.x.value - origin.x.value) / scale, y: (at.y.value - origin.y.value) / scale,
+        w: extent.width.value / scale, h: extent.height.value / scale,
+        label_at, label_len: node.label.len().to_u32(), role: native_a11y_role(node.role).raw(),
+        value_at: 0, value_len: 0, pos_in_set: 0, set_size: 0, flags: 0, reserved: 0, pad: 0,
+    })
+    for child in node.children { append_a11y(mut tree, mut ids, child, node.id, at, scale) }
+}
+
+pub fn compile_a11y_tree(root: A11yNode, previous_ids: Vec<u64>, previous_focus: Option<u64>, scale_factor: f32) -> CompiledA11yTree {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 { scale_factor } else { 1.0 }
+    let tree = CompiledA11yTree { nodes: [], removed: [], text_bytes: [], focus_id: 0, focus_changed: false }
+    let ids: Set<u64> = Set.new()
+    append_a11y(mut tree, mut ids, root, 0, point(px(0.0), px(0.0)), scale)
+    for id in previous_ids {
+        if !ids.contains(id) { tree.removed.push(id) }
+    }
+    tree.focus_changed = (previous_focus ?? 0) != tree.focus_id
+    tree
 }

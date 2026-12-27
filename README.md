@@ -16,7 +16,9 @@ It provides both a native window host (backed by Blood's `ui.WindowHost`) and a 
 | `os_integration.blood` | Clipboard, drag-and-drop, menu, IME, and accessibility data and state |
 | `registry/`, `cli/`, `site/` | Copy-in `.blood` UI kit components (`bloodui.kit`), native `blood-ui` CLI, and static Astro docs/registry site |
 
-`NativeWindow` opens native OS windows, compiles `PaintFrame` into `NativeFrame` and presents via `ui.WindowHost`, polls native input events, accesses the native clipboard, and uploads decoded images and rasterized SVGs (`register_image_bytes`, `register_svg_bytes`). The headless `TestAppContext` host keeps clipboard text in memory. Native drag-and-drop, OS menus, IME, and accessibility bridges are not implemented yet.
+`NativeWindow` opens native OS windows, presents `NativeFrame`s via `ui.WindowHost`, polls native input and display scale changes, updates the native cursor, accesses the native clipboard, and uploads decoded images and rasterized SVGs. `NativeApp` routes events to windows sharing one `App`, and `WindowManager` provides equivalent routing for headless windows. File pickers use `osascript` on macOS or `zenity` on Linux; the headless host returns no selection.
+
+BloodUI compiles menus and accessibility trees for the native host and routes menu, accessibility, and file-drop events when supplied. The pinned host still lacks native menu installation and context menu display, OS file-drop delivery, and Linux accessibility export. The macOS host supports accessibility tree updates and announcements. Native IME is not bridged.
 
 ```blood
 let cx = TestAppContext.new()

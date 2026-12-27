@@ -1,0 +1,254 @@
+namespace bloodui
+
+priv fn parity_bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+    Bounds.new(point(px(x), px(y)), size(px(w), px(h)))
+}
+
+priv fn parity_options() -> WindowOptions {
+    WindowOptions { bounds: .Windowed { bounds: parity_bounds(0.0, 0.0, 100.0, 100.0) }, title: "Parity" }
+}
+
+@derive(Copy)
+priv struct ParityLog { keys: u64, actions: u64 }
+
+impl Global for ParityLog { fn key() -> str { "bloodui.tests.parity" } }
+
+priv fn parity_action(mut app: App, mut dispatch: ActionDispatch, _: FocusId) {
+    let _ = app.update_global<ParityLog, ()> { log, _ => log.actions += 1 } ?? ()
+    dispatch.stop_propagation()
+}
+
+priv fn parity_key_up(mut app: App, key: KeyUpEvent, _: Option<FocusId>) -> bool {
+    let _ = app.update_global<ParityLog, ()> { log, _ => log.keys += 1 } ?? ()
+    key.keystroke.key == "x"
+}
+
+priv fn parity_key_down(mut app: App, key: KeyDownEvent, _: Option<FocusId>) -> bool {
+    let _ = app.update_global<ParityLog, ()> { log, _ => log.keys += 1 } ?? ()
+    key.keystroke.key == "x"
+}
+
+priv fn parity_a11y(mut _: App, node: u64, action: u32) -> bool {
+    node == 0x42FFFFFFFF && action == ui.engine.A11Y_ACT_PRESS
+}
+
+test "platform windows route focus geometry keys and close by stable ID" {
+    let manager = WindowManager.new()
+    let app = App.new()
+    defer app.close()
+    let a = manager.open_window(parity_options())?
+    let b = manager.open_window(parity_options())?
+    app.set_global(ParityLog { keys: 0, actions: 0 })?
+    assert manager.focused_window().is_none()
+    assert manager.focus_window(a)
+    manager.update_window(a, |mut w| {
+        let focus = w.add_focus(.None)?
+        assert w.focus(focus)
+    })?
+    assert manager.dispatch_event(b, .Focus(true), mut app)? is .Handled(true)
+    assert manager.focused_window() == .Some(b)
+    let .Some(first) = manager.window(a) else { assert false; return }
+    assert first.focused().is_none()
+    assert manager.dispatch_event(a, .Focus(false), mut app)? is .Handled(true)
+    assert manager.focused_window() == .Some(b)
+    assert manager.dispatch_event(b, .ScaleChange(2.0), mut app)? is .Handled(true)
+    assert manager.dispatch_event(b, .ScaleChange(2.0), mut app)? is .Handled(false)
+    assert (try manager.dispatch_event(b, .ScaleChange(0.0), mut app)) is .Err(.InvalidScale)
+    assert manager.dispatch_event(b, .Resize(size(px(60.0), px(70.0))), mut app)? is .Handled(true)
+    let .Some(other) = manager.window(b) else { assert false; return }
+    assert other.scale_factor() == 2.0 && other.viewport_size() == size(px(60.0), px(70.0))
+    let key = KeyUpEvent { keystroke: Keystroke { key: "x" } }
+    manager.update_window(b, |mut w| w.set_key_up_handler(.Some(parity_key_up)))?
+    manager.update_window(a, |mut w| w.set_key_down_handler(.Some(parity_key_down)))?
+    assert manager.dispatch_event(b, .KeyUp(key.clone()), mut app)? is .Handled(true)
+    assert manager.dispatch_event(a, .KeyUp(key), mut app)? is .Handled(false)
+    let down = KeyDownEvent { keystroke: Keystroke { key: "x" } }
+    assert manager.dispatch_event(a, .KeyDown(down.clone()), mut app)? is .Key(.Consumed)
+    assert manager.dispatch_event(b, .KeyDown(down), mut app)? is .Key(.Unmatched)
+    assert app.get_global<ParityLog>()?.keys == 2
+    assert manager.dispatch_event(b, .Close, mut app)? is .Handled(true)
+    assert manager.focused_window().is_none()
+    assert !manager.focus_window(b) && !manager.close_window(b)
+    assert (try manager.dispatch_event(b, .Close, mut app)) is .Err(.MissingWindow)
+    assert manager.open_window(parity_options())? != b
+}
+
+test "platform native manager routes two windows through one app without opening a desktop surface" {
+    provide { ui.WindowHost } {
+        let native = NativeApp.new()
+        defer NativeApp.close(move native)
+        let a = WindowId { value: 0 }
+        let b = WindowId { value: 1 }
+        let origin = point(px(0.0), px(0.0))
+        native.windows.push(NativeWindow { handle: 0, window: Window.new(a, parity_options())?, pointer: origin })
+        native.windows.push(NativeWindow { handle: 0, window: Window.new(b, parity_options())?, pointer: origin })
+        native.app.set_global(ParityLog { keys: 0, actions: 0 })?
+        assert native.focus_window(a)
+        native.update_window(a, |mut w| {
+            let target = w.window.add_focus(.None)?
+            assert w.window.focus(target)
+            w.window.set_key_down_handler(.Some(parity_key_down))
+        })?
+        native.update_window(b, |mut w| w.window.set_key_down_handler(.Some(parity_key_down)))?
+        assert native.dispatch_event(b, .Focus(true))? is .Handled(true)
+        assert native.focused_window() == .Some(b)
+        let .Some(first) = native.window(a) else { assert false; return }
+        assert first.window.focused().is_none() && first.display_metrics().is_none()
+        assert !native.set_cursor(a, .Pointer)?
+        assert !native.sync_a11y(a, A11yNode { id: 1, label: "First", role: .Window, bounds: parity_bounds(0.0, 0.0, 20.0, 20.0) })?
+        assert native.poll_events(a, 0)?.is_empty()
+        let key = KeyDownEvent { keystroke: Keystroke { key: "x" } }
+        assert native.dispatch_event(a, .KeyDown(key.clone()))? is .Key(.Consumed)
+        assert native.dispatch_event(b, .KeyDown(key))? is .Key(.Consumed)
+        assert native.app.get_global<ParityLog>()?.keys == 2
+        assert native.dispatch_event(b, .Close)? is .Handled(true)
+        assert native.window(b).is_none() && native.focused_window().is_none()
+        assert (try native.set_cursor(b, .Pointer)) is .Err(.MissingWindow)
+        assert (try native.poll_events(b, 0)) is .Err(.MissingWindow)
+    }
+}
+
+test "platform menus use valid wire and dispatch persistent and popup actions independently" {
+    let manager = WindowManager.new()
+    let app = App.new()
+    defer app.close()
+    let id = manager.open_window(parity_options())?
+    app.set_global(ParityLog { keys: 0, actions: 0 })?
+    let bar = MenuBar { menus: [Menu { label: "File", items: [
+        .Action { label: "Open", action: "open" }, .Separator,
+        .Submenu(Menu { label: "More", items: [.Action { label: "Save", action: "save" }] }),
+    ] }] }
+    let menu = ContextMenu { position: point(px(4.0), px(6.0)), items: [.Action { label: "Open", action: "open" }] }
+    let compiled = compile_menu_bar(bar)
+    let decoded = ui.decode_menu(compiled.wire.view_of())?
+    assert decoded.len() == 7 && decoded[2] is ui.MenuNode.Line
+    assert compiled.actions.lookup(1) == .Some("open") && compiled.actions.lookup(2) == .Some("save")
+    let popup = compile_context_menu(menu)
+    let popup_nodes = ui.decode_menu(popup.wire.view_of())?
+    let ui.MenuNode.Item { id: popup_id, .. } = popup_nodes[0] else { assert false; return }
+    assert popup_id != 1 && popup.actions.lookup(popup_id) == .Some("open")
+    assert compile_menu_bar(MenuBar { menus: [] }).wire == [ui.MENU_WIRE_VERSION]
+    manager.update_window(id, |mut w| {
+        let focus = w.add_focus(.None)?
+        assert w.focus(focus)
+        assert w.on_action(focus, "open", .Bubble, parity_action)
+    })?
+    manager.update_window(id, |mut w| {
+        provide { HeadlessHost } {
+            PlatformHost.set_menus(mut w, bar)
+            PlatformHost.show_context_menu(mut w, menu.clone())
+        }
+    })?
+    let raw = ui.engine.HostEvent { kind: ui.engine.EV_MENU, mods: 0, a: 1, b: 0, t_ns: 0 }
+    let .Some(event) = translate_host_event(raw, 1.0) else { assert false; return }
+    let .Action(action) = manager.dispatch_event(id, move event, mut app)? else { assert false; return }
+    assert action.action() == "open" && action.propagation_stopped()
+    assert manager.dispatch_event(id, .MenuAction(popup_id), mut app)? is .Action(_)
+    assert manager.dispatch_event(id, .MenuAction(popup_id), mut app)? is .Handled(false)
+    assert manager.dispatch_event(id, .MenuAction(1), mut app)? is .Action(_)
+    assert app.get_global<ParityLog>()?.actions == 3
+}
+
+test "platform cursor follows the topmost hitbox and resets outside" {
+    let styles: Vec<CursorStyle> = [.Default, .Pointer, .Text, .Crosshair, .Move, .NotAllowed, .Grab, .Grabbing, .ResizeHorizontal, .ResizeVertical]
+    let expected: Vec<ui.PointerCursor> = [.Default, .Pointer, .Text, .Default, .Default, .Default, .Pointer, .Pointer, .ResizeEW, .ResizeNS]
+    for i in 0..styles.len() { assert native_cursor(styles[i]) == expected[i] }
+    let manager = WindowManager.new()
+    let app = App.new()
+    defer app.close()
+    let id = manager.open_window(parity_options())?
+    let _ = manager.update_window(id, |mut w| w.render(div().w_full().h_full().cursor_pointer().child(div().w_full().h_full().cursor_text()))?)?
+    assert manager.dispatch_event(id, .Mouse(.Move(MouseMoveEvent { position: point(px(3.0), px(3.0)) })), mut app)? is .Mouse(_)
+    let .Some(w) = manager.window(id) else { assert false; return }
+    assert w.cursor() == .Text
+    let _ = manager.dispatch_event(id, .Mouse(.Move(MouseMoveEvent { position: point(px(200.0), px(3.0)) })), mut app)?
+    let .Some(outside) = manager.window(id) else { assert false; return }
+    assert outside.cursor() == .Default
+    manager.update_window(id, |mut window| {
+        provide { HeadlessHost } {
+            assert PlatformHost.set_cursor(mut window, .Pointer)
+            assert !PlatformHost.set_cursor(mut window, .Pointer)
+        }
+    })?
+}
+
+test "platform file dialog commands build safe arguments and headless returns no selection" {
+    let options = FileDialogOptions {
+        title: .Some("Select \"files\""), directory: .Some("/tmp/with space"), default_name: .Some("notes.txt"),
+        multiple: true, filters: [FileFilter { name: "Documents", extensions: [".txt", "*.md"] }],
+    }
+    let mac = file_dialog_open_command(.MacOS, options)
+    assert mac[0] == "osascript" && mac[2].contains("choose file") && mac[2].contains("multiple selections allowed")
+    assert !mac[2].contains("Select") && mac[4] == "Select \"files\""
+    assert mac[mac.len() - 2] == "txt" && mac[mac.len() - 1] == "md"
+    assert file_dialog_open_command(.MacOS, FileDialogOptions { directories: true })[2].contains("choose folder")
+    let mac_save = file_dialog_save_command(.MacOS, options)
+    assert mac_save[2].contains("choose file name") && !mac_save[2].contains("multiple selections")
+    assert mac_save[mac_save.len() - 1] == "notes.txt"
+    let linux = file_dialog_open_command(.Linux, options)
+    assert linux[0] == "zenity" && linux[1] == "--file-selection" && linux[2] == "--multiple"
+    assert linux[linux.len() - 1] == "--file-filter=Documents | *.txt *.md"
+    assert file_dialog_open_command(.Linux, FileDialogOptions { directories: true })[2] == "--directory"
+    let linux_save = file_dialog_save_command(.Linux, options)
+    assert linux_save[2] == "--save" && linux_save[3] == "--confirm-overwrite"
+    assert linux_save[5] == "--filename=/tmp/with space/notes.txt"
+    assert parse_file_dialog_output("/tmp/a\n\n   \n/tmp/b \n") == ["/tmp/a", "/tmp/b "]
+    assert parse_file_dialog_output("").is_empty()
+    provide { HeadlessHost } {
+        assert PlatformHost.open_file_dialog(options).is_none()
+        assert PlatformHost.save_file_dialog(options).is_none()
+    }
+}
+
+test "platform external drops complete against current hitboxes without changing internal drag results" {
+    let window = Window.new(WindowId { value: 0 }, parity_options())?
+    let _ = window.render(div().w_full().h_full().cursor_pointer())?
+    let drag = DragDropState.new()
+    let at = point(px(2.0), px(2.0))
+    let outside = point(px(102.0), px(2.0))
+    assert !drag.is_dragging() && drag.payload().is_none() && drag.complete().is_none()
+    drag.start("local", at)
+    assert drag.payload() is .Some(.Internal(_)) && drag.external_paths().is_none()
+    window.update_drag(mut drag, at)
+    let .Some(local) = drag.complete() else { assert false; return }
+    assert local.payload_key == "local" && local.external_paths.is_empty()
+    assert window.dispatch_external_drop(mut drag, .Enter { paths: ["/tmp/a"], position: at }).is_none()
+    assert drag.payload() is .Some(.ExternalFiles(_)) && drag.target().is_some()
+    assert window.dispatch_external_drop(mut drag, .Move { position: outside }).is_none() && drag.target().is_none()
+    let .Some(result) = window.dispatch_external_drop(mut drag, .Drop { paths: [], position: at }) else { assert false; return }
+    assert result.external_paths == ["/tmp/a"] && result.position == at && !drag.is_dragging()
+    assert window.dispatch_external_drop(mut drag, .Drop { paths: ["/tmp/a"], position: outside }).is_none()
+    assert !drag.is_dragging()
+    drag.start_external_files(["/tmp/b"], at)
+    assert window.dispatch_external_drop(mut drag, .Leave).is_none() && !drag.is_dragging()
+    drag.start_external_files([], at)
+    assert !drag.is_dragging()
+    let app = App.new()
+    defer app.close()
+    assert window.dispatch_event(.ExternalDrop(.Drop { paths: ["/tmp/c"], position: at }), mut app)? is .Drop(_)
+}
+
+test "platform accessibility compiles relative geometry text and focus and routes native action bits" {
+    let label = A11yNode { id: 21, role: .Checkbox, label: "café", bounds: parity_bounds(14.0, 28.0, 30.0, 12.0), focused: true }
+    let root = A11yNode { id: 20, role: .Window, label: "Main", bounds: parity_bounds(10.0, 20.0, 100.0, 100.0), children: [label] }
+    let tree = compile_a11y_tree(root, [20, 34], .Some(34), 2.0)
+    assert tree.nodes.len() == 2 && tree.removed == [34]
+    assert tree.focus_id == 21 && tree.focus_changed
+    assert tree.nodes[0].parent == 0 && tree.nodes[0].x == 5.0 && tree.nodes[0].role == ui.engine.Role.Dialog.raw()
+    let node = tree.nodes[1]
+    assert node.id == 21 && node.parent == 20 && node.x == 2.0 && node.y == 4.0 && node.w == 15.0 && node.h == 6.0
+    assert node.label_at == 4 && node.label_len == 5 && node.role == ui.engine.Role.Switch.raw()
+    assert std.text.from_utf8_slice(tree.text_bytes.view_of())? == "Maincafé"
+    assert !compile_a11y_tree(root, [], .Some(21), 0.0).focus_changed
+    let cleared = compile_a11y_tree(A11yNode { id: 0, ..root }, [20, 21], .Some(21), 1.0)
+    assert cleared.nodes.is_empty() && cleared.removed == [20, 21] && cleared.focus_changed && cleared.focus_id == 0
+    let raw = ui.engine.HostEvent { kind: ui.engine.EV_A11Y_ACTION, mods: ui.engine.A11Y_ACT_PRESS, a: -1, b: 0x42, t_ns: 0 }
+    let .Some(event) = translate_host_event(raw, 1.0) else { assert false; return }
+    let manager = WindowManager.new()
+    let app = App.new()
+    defer app.close()
+    let id = manager.open_window(parity_options())?
+    assert manager.dispatch_event(id, .A11yAction { node_id: 0, action: 0 }, mut app)? is .Handled(false)
+    manager.update_window(id, |mut w| w.set_a11y_action_handler(.Some(parity_a11y)))?
+    assert manager.dispatch_event(id, move event, mut app)? is .Handled(true)
+}
