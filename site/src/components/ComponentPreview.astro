@@ -17,7 +17,7 @@ const swatches = [
 
 <div class="preview-shell" data-mode="dark">
   <div class="preview-bar">
-    <span class="preview-label">Preview</span>
+    <span class="preview-label">Illustrative mockup (not a live BloodUI render)</span>
     <div class="mode-toggle" role="group" aria-label="Theme mode">
       <button type="button" data-set-mode="dark" aria-pressed="true">Dark</button>
       <button type="button" data-set-mode="light" aria-pressed="false">Light</button>
@@ -230,6 +230,8 @@ const swatches = [
   }
   .preview-bar {
     display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
     align-items: center;
     justify-content: space-between;
     padding: 10px 16px;

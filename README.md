@@ -1,20 +1,22 @@
 # BloodUI
 
-BloodUI is a Bloodlang library aiming for feature and behavior parity with [GPUI](https://www.gpui.rs/).
-It currently provides a deterministic headless UI runtime:
+BloodUI is a native app UI library and component kit for Bloodlang (not a web UI kit), aiming for feature and behavior parity with [GPUI](https://www.gpui.rs/).
+It provides both a native window host (backed by Blood's `ui.WindowHost`) and a deterministic headless runtime for tests and benchmarks:
 
 | Modules | What they provide |
 | --- | --- |
 | `geometry.blood` | Pixel units, geometry, and colors |
 | `entity.blood`, `app.blood` | Generational entities, globals, and reactive updates |
 | `window.blood`, `test_app.blood` | Windows, the headless platform host, and test input simulation |
+| `native_host.blood`, `assets.blood` | `NativeWindow` (native window open, frame compilation and presentation, input polling, native clipboard, text measurement) plus image decoding and SVG rasterization |
 | `layout.blood`, `style.blood`, `element.blood`, `div.blood` | Flexbox and basic grid layout (`LayoutStyle`, out-of-line `RareLayout`/`GridStyle`), styles, and the element + per-frame `Ui` arena builder pipeline |
 | `scene.blood`, `text_system.blood` | Clipped draw-order batches and text shaping, measurement, and wrapping |
 | `input.blood`, `focus.blood`, `keymap.blood`, `animation.blood` | Input events, action dispatch, context-aware key bindings, and animation timing |
 | `scroll.blood`, `elements_extra.blood` | Scroll state, virtual lists, custom scene drawing, sprites, anchored children, and overlays |
 | `os_integration.blood` | Clipboard, drag-and-drop, menu, IME, and accessibility data and state |
+| `registry/`, `cli/`, `site/` | Copy-in `.blood` UI kit components (`bloodui.kit`), native `blood-ui` CLI, and static Astro docs/registry site |
 
-BloodUI does not open native windows or render pixels yet. Images and SVGs use registered atlas entries; BloodUI does not decode or rasterize their source files. The supplied platform host keeps clipboard text in memory. Native drag-and-drop, menus, IME, and accessibility bridges are not implemented.
+`NativeWindow` opens native OS windows, compiles `PaintFrame` into `NativeFrame` and presents via `ui.WindowHost`, polls native input events, accesses the native clipboard, and uploads decoded images and rasterized SVGs (`register_image_bytes`, `register_svg_bytes`). The headless `TestAppContext` host keeps clipboard text in memory. Native drag-and-drop, OS menus, IME, and accessibility bridges are not implemented yet.
 
 ```blood
 let cx = TestAppContext.new()

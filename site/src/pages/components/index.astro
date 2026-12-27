@@ -6,7 +6,7 @@ const items = loadItems();
 ---
 <Base title="Components | BloodUI">
   <h1>Components</h1>
-  <p>Every item is a static JSON file at <code>https://blood-ui.com/r/&lt;name&gt;.json</code> in the shadcn registry format. The full index lives at <a href="/r/registry.json"><code>/r/registry.json</code></a>.</p>
+  <p>Native BloodUI components (<code>.blood</code> files for native Blood apps, not web components). Each item is served as static JSON at <code>https://blood-ui.com/r/&lt;name&gt;.json</code> in the shadcn registry format; the full index lives at <a href="/r/registry.json"><code>/r/registry.json</code></a>. Previews on component pages are static mockups, not live BloodUI renders.</p>
   <ul class="items">
     {items.map((item) => (
       <li>
