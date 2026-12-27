@@ -73,9 +73,34 @@ pub struct LayoutId { pub value: u64 }
 @derive(Copy, Eq)
 pub enum LayoutError { MissingNode, InvalidChild, Cycle, DuplicateChild, AlreadyParented }
 
+@derive(Copy)
+priv struct MeasureCacheEntry {
+    priv gen: u32 = 0
+    priv parent: Size<Option<f32>> = Size { width: .None, height: .None }
+    priv forced: Size<Option<f32>> = Size { width: .None, height: .None }
+    priv available: Size<AvailableSpace> = Size { width: .MaxContent, height: .MaxContent }
+    priv result: Size<f32> = Size { width: 0.0, height: 0.0 }
+}
+
+priv struct LayoutScratch {
+    priv items: Vec<FlexItem> = []
+    priv lines: Vec<FlexLine> = []
+    priv placements: Vec<Placement> = []
+}
+
+@derive(Copy)
+priv struct ContainerFlex {
+    priv display: Display
+    priv flex_direction: FlexDirection
+    priv flex_wrap: FlexWrap
+    priv justify_content: JustifyContent
+    priv align_items: AlignItems
+}
+
 priv struct LayoutNode {
     priv style: LayoutStyle
-    priv children: Vec<LayoutId>
+    priv children_start: u32
+    priv children_len: u32
     priv parent: Option<LayoutId>
     priv min_content: Size<f32>
     priv max_content: Size<f32>
@@ -85,10 +110,23 @@ priv struct LayoutNode {
 
 pub struct LayoutTree {
     priv nodes: Vec<LayoutNode>
+    priv child_pool: Vec<LayoutId>
+    priv measure_cache: Vec<MeasureCacheEntry>
+    priv scratch: LayoutScratch
+    priv cache_gen: u32
+    priv has_computed: bool
     pub rem_size: f32
 }
 
-pub fn LayoutTree.new() -> LayoutTree { LayoutTree { nodes: [], rem_size: 16.0 } }
+pub fn LayoutTree.new() -> LayoutTree {
+    LayoutTree { nodes: [], child_pool: [], measure_cache: [], scratch: LayoutScratch {}, cache_gen: 0, has_computed: false, rem_size: 16.0 }
+}
+
+pub fn LayoutTree.clear(mut tree: LayoutTree) {
+    tree.nodes.clear()
+    tree.child_pool.clear()
+    tree.has_computed = false
+}
 
 pub fn LayoutTree.add_leaf(mut tree: LayoutTree, move style: LayoutStyle) -> LayoutId {
     tree.add_measured_leaf(move style, size(0.0, 0.0), size(0.0, 0.0))
@@ -98,16 +136,53 @@ pub fn LayoutTree.add_measured_leaf(
     mut tree: LayoutTree, move style: LayoutStyle, min_content: Size<f32>, max_content: Size<f32>
 ) -> LayoutId {
     let id = LayoutId { value: tree.nodes.len() }
-    tree.nodes.push(LayoutNode { style, children: [], parent: .None, min_content, max_content, computed: .None, computed_border: Edges.all(0.0) })
+    tree.nodes.push(LayoutNode { style, children_start: 0, children_len: 0, parent: .None, min_content, max_content, computed: .None, computed_border: Edges.all(0.0) })
+    id
+}
+
+priv fn rollback_parents_pool(mut tree: LayoutTree, start: u64, count: u64) {
+    for j in 0..count { tree.nodes[tree.child_pool[start + j].value].parent = .None }
+    tree.child_pool.truncate(start)
+}
+
+priv fn layout_add_node_slice(mut tree: LayoutTree, move style: LayoutStyle, src: Vec<LayoutId>, src_start: u64, count: u64) -> LayoutId fails { LayoutError } {
+    let id = LayoutId { value: tree.nodes.len() }
+    let pool_start = tree.child_pool.len()
+    for i in 0..count {
+        let child = src[src_start + i]
+        if child == id {
+            rollback_parents_pool(mut tree, pool_start, i)
+            fail .Cycle
+        }
+        if child.value >= id.value {
+            rollback_parents_pool(mut tree, pool_start, i)
+            fail .InvalidChild
+        }
+        if tree.nodes[child.value].parent is .Some(parent) {
+            rollback_parents_pool(mut tree, pool_start, i)
+            if parent == id { fail .DuplicateChild } else { fail .AlreadyParented }
+        }
+        tree.nodes[child.value].parent = .Some(id)
+        tree.child_pool.push(child)
+    }
+    tree.nodes.push(LayoutNode { style, children_start: pool_start.to_u32(), children_len: count.to_u32(), parent: .None, min_content: size(0.0, 0.0), max_content: size(0.0, 0.0), computed: .None, computed_border: Edges.all(0.0) })
+    id
+}
+
+priv fn layout_add_node_trusted(mut tree: LayoutTree, move style: LayoutStyle, src: Vec<LayoutId>, src_start: u64, count: u64) -> LayoutId {
+    let id = LayoutId { value: tree.nodes.len() }
+    let pool_start = tree.child_pool.len()
+    for i in 0..count {
+        let child = src[src_start + i]
+        tree.nodes[child.value].parent = .Some(id)
+        tree.child_pool.push(child)
+    }
+    tree.nodes.push(LayoutNode { style, children_start: pool_start.to_u32(), children_len: count.to_u32(), parent: .None, min_content: size(0.0, 0.0), max_content: size(0.0, 0.0), computed: .None, computed_border: Edges.all(0.0) })
     id
 }
 
 pub fn LayoutTree.add_node(mut tree: LayoutTree, move style: LayoutStyle, move children: Vec<LayoutId>) -> LayoutId fails { LayoutError } {
-    let id = LayoutId { value: tree.nodes.len() }
-    validate_children(tree, id, children)?
-    let _ = tree.add_leaf(move style)
-    commit_children(mut tree, id, move children)
-    id
+    layout_add_node_slice(mut tree, move style, children, 0, children.len())?
 }
 
 priv fn validate_children(tree: LayoutTree, id: LayoutId, children: Vec<LayoutId>) -> () fails { LayoutError } {
@@ -126,10 +201,17 @@ priv fn validate_children(tree: LayoutTree, id: LayoutId, children: Vec<LayoutId
 }
 
 priv fn commit_children(mut tree: LayoutTree, id: LayoutId, move children: Vec<LayoutId>) {
-    let previous = tree.nodes[id.value].children.clone()
-    for child in previous { tree.nodes[child.value].parent = .None }
-    for child in children { tree.nodes[child.value].parent = .Some(id) }
-    tree.nodes[id.value].children = move children
+    let old_start = tree.nodes[id.value].children_start.to_u64()
+    let old_len = tree.nodes[id.value].children_len.to_u64()
+    for i in 0..old_len { tree.nodes[tree.child_pool[old_start + i].value].parent = .None }
+    let new_start = tree.child_pool.len()
+    let new_len = children.len()
+    for child in children {
+        tree.nodes[child.value].parent = .Some(id)
+        tree.child_pool.push(child)
+    }
+    tree.nodes[id.value].children_start = new_start.to_u32()
+    tree.nodes[id.value].children_len = new_len.to_u32()
 }
 
 pub fn LayoutTree.set_children(mut tree: LayoutTree, id: LayoutId, move children: Vec<LayoutId>) -> () fails { LayoutError } {
@@ -152,14 +234,33 @@ priv fn layout_border(tree: LayoutTree, id: LayoutId) -> Edges<f32> { tree.nodes
 
 pub fn LayoutTree.compute_layout(mut tree: LayoutTree, root: LayoutId, available: Size<AvailableSpace>) -> Bounds<Pixels> fails { LayoutError } {
     if root.value >= tree.nodes.len() { fail .MissingNode }
-    for node in mut tree.nodes { node.computed = .None }
+    let node_count = tree.nodes.len()
+    if tree.has_computed {
+        for node in mut tree.nodes { node.computed = .None }
+    }
+    tree.has_computed = true
+    tree.cache_gen += 1
+    if tree.cache_gen == 0 {
+        for entry in mut tree.measure_cache { entry.gen = 0 }
+        tree.cache_gen = 1
+    }
+    if tree.measure_cache.len() < node_count {
+        tree.measure_cache.reserve(node_count - tree.measure_cache.len())
+        while tree.measure_cache.len() < node_count { tree.measure_cache.push(MeasureCacheEntry {}) }
+    }
     let parent = size(definite(available.width), definite(available.height))
-    let style = tree.nodes[root.value].style
+    let root_w = tree.nodes[root.value].style.box_size.width
+    let root_h = tree.nodes[root.value].style.box_size.height
     let force = size<Option<f32>>(
-        if style.box_size.width == .Auto { parent.width } else { .None },
-        if style.box_size.height == .Auto { parent.height } else { .None }
+        if root_w == .Auto { parent.width } else { .None },
+        if root_h == .Auto { parent.height } else { .None }
     )
-    arrange(mut tree, root, point(0.0, 0.0), parent, force, available)
+    let scratch = std.mem.replace(mut tree.scratch, LayoutScratch {})
+    scratch.items.clear()
+    scratch.lines.clear()
+    scratch.placements.clear()
+    arrange_with_size(mut tree, mut scratch, root, point(0.0, 0.0), parent, force, available, .None)
+    tree.scratch = move scratch
     tree.nodes[root.value].computed ?? to_bounds(point(0.0, 0.0), size(0.0, 0.0))
 }
 
@@ -179,6 +280,9 @@ priv fn resolve_length(l: Length, available: Option<f32>, rem: f32) -> Option<f3
 priv fn nonnegative(n: f32) -> f32 { std.num.max(0.0, n) }
 
 priv fn resolved_edges(e: Edges<Length>, width: Option<f32>, rem: f32) -> Edges<f32> {
+    if e.top == .Px(0.0) && e.right == .Px(0.0) && e.bottom == .Px(0.0) && e.left == .Px(0.0) {
+        return Edges.all(0.0)
+    }
     Edges {
         top: resolve_length(e.top, width, rem) ?? 0.0,
         right: resolve_length(e.right, width, rem) ?? 0.0,
@@ -225,13 +329,15 @@ priv fn no_forced_size() -> Size<Option<f32>> { size(.None, .None) }
 priv fn limit(n: f32, min: f32, max: f32) -> f32 { std.num.max(min, std.num.min(n, max)) }
 
 priv fn min_limit(style: LayoutStyle, parent: Size<Option<f32>>, rem: f32) -> Size<f32> {
-    size(nonnegative(resolve_length(style.min_size.width, parent.width, rem) ?? 0.0),
-        nonnegative(resolve_length(style.min_size.height, parent.height, rem) ?? 0.0))
+    let w = if style.min_size.width == .Auto { 0.0 } else { nonnegative(resolve_length(style.min_size.width, parent.width, rem) ?? 0.0) }
+    let h = if style.min_size.height == .Auto { 0.0 } else { nonnegative(resolve_length(style.min_size.height, parent.height, rem) ?? 0.0) }
+    size(w, h)
 }
 
 priv fn max_limit(style: LayoutStyle, parent: Size<Option<f32>>, rem: f32) -> Size<f32> {
-    size(resolve_length(style.max_size.width, parent.width, rem) ?? std.f32.MAX,
-        resolve_length(style.max_size.height, parent.height, rem) ?? std.f32.MAX)
+    let w = if style.max_size.width == .Auto { std.f32.MAX } else { resolve_length(style.max_size.width, parent.width, rem) ?? std.f32.MAX }
+    let h = if style.max_size.height == .Auto { std.f32.MAX } else { resolve_length(style.max_size.height, parent.height, rem) ?? std.f32.MAX }
+    size(w, h)
 }
 
 priv fn inner_axis(value: Option<f32>, edge: f32) -> Option<f32> {
@@ -285,64 +391,130 @@ priv fn available_inside(inner: Size<Option<f32>>, fallback: Size<AvailableSpace
 
 priv fn axis_available(s: Size<AvailableSpace>, row: bool) -> AvailableSpace { if row { s.width } else { s.height } }
 
-priv fn measure(
-    tree: LayoutTree, id: LayoutId, parent: Size<Option<f32>>, forced: Size<Option<f32>>, available: Size<AvailableSpace>
+priv fn measure_with_box(
+    mut tree: LayoutTree, mut scratch: LayoutScratch, id: LayoutId, parent: Size<Option<f32>>, forced: Size<Option<f32>>, available: Size<AvailableSpace>, box: BoxMetrics
 ) -> Size<f32> {
-    let node = tree.nodes[id.value]
-    if node.style.display == .None { return size(0.0, 0.0) }
-    let box = metrics(node.style, parent, forced, tree.rem_size)
-    if box.known.width.is_some() && box.known.height.is_some() { return finish_box(box, size(0.0, 0.0)) }
-    let inside = available_inside(box.inner, available)
-    let measured = if node.children.is_empty() {
-        size(
-            if inside.width == .MinContent { node.min_content.width } else { node.max_content.width },
-            if inside.height == .MinContent { node.min_content.height } else { node.max_content.height }
-        )
-    } else if node.style.display == .Grid {
-        grid_plan(tree, id, box.inner, inside, false).extent
-    } else {
-        flex_plan(tree, id, box.inner, inside, false).extent
+    let display = tree.nodes[id.value].style.display
+    if display == .None { return size(0.0, 0.0) }
+    let is_leaf = tree.nodes[id.value].children_len == 0
+    if box.known.width.is_some() && box.known.height.is_some() {
+        let res = finish_box(box, size(0.0, 0.0))
+        if !is_leaf {
+            tree.measure_cache[id.value] = MeasureCacheEntry { gen: tree.cache_gen, parent, forced, available, result: res }
+        }
+        return res
     }
-    finish_box(box, measured)
+    if !is_leaf {
+        let cached = tree.measure_cache[id.value]
+        if cached.gen == tree.cache_gen && cached.parent == parent && cached.forced == forced && cached.available == available {
+            return cached.result
+        }
+    }
+    let inside = available_inside(box.inner, available)
+    let measured = if is_leaf {
+        let min_c = tree.nodes[id.value].min_content
+        let max_c = tree.nodes[id.value].max_content
+        size(
+            if inside.width == .MinContent { min_c.width } else { max_c.width },
+            if inside.height == .MinContent { min_c.height } else { max_c.height }
+        )
+    } else if display == .Grid {
+        grid_plan(mut tree, mut scratch, id, box.inner, inside, false)
+    } else {
+        flex_plan(mut tree, mut scratch, id, box.inner, inside, false)
+    }
+    let res = finish_box(box, measured)
+    if !is_leaf {
+        tree.measure_cache[id.value] = MeasureCacheEntry { gen: tree.cache_gen, parent, forced, available, result: res }
+    }
+    res
+}
+
+priv fn measure(
+    mut tree: LayoutTree, mut scratch: LayoutScratch, id: LayoutId, parent: Size<Option<f32>>, forced: Size<Option<f32>>, available: Size<AvailableSpace>
+) -> Size<f32> {
+    let display = tree.nodes[id.value].style.display
+    if display == .None { return size(0.0, 0.0) }
+    let is_leaf = tree.nodes[id.value].children_len == 0
+    if !is_leaf {
+        let cached = tree.measure_cache[id.value]
+        if cached.gen == tree.cache_gen && cached.parent == parent && cached.forced == forced && cached.available == available {
+            return cached.result
+        }
+    }
+    let box = metrics(tree.nodes[id.value].style, parent, forced, tree.rem_size)
+    measure_with_box(mut tree, mut scratch, id, parent, forced, available, box)
 }
 
 priv fn arrange(
-    mut tree: LayoutTree, id: LayoutId, p: Point<f32>, parent: Size<Option<f32>>,
+    mut tree: LayoutTree, mut scratch: LayoutScratch, id: LayoutId, p: Point<f32>, parent: Size<Option<f32>>,
     forced: Size<Option<f32>>, available: Size<AvailableSpace>
 ) {
-    let dimensions = measure(tree, id, parent, forced, available)
+    arrange_with_size(mut tree, mut scratch, id, p, parent, forced, available, .None)
+}
+
+priv fn arrange_with_size(
+    mut tree: LayoutTree, mut scratch: LayoutScratch, id: LayoutId, p: Point<f32>, parent: Size<Option<f32>>,
+    forced: Size<Option<f32>>, available: Size<AvailableSpace>, known_dimensions: Option<Size<f32>>
+) {
+    let dimensions = match known_dimensions {
+        .Some(d) => d
+        .None => measure(mut tree, mut scratch, id, parent, forced, available)
+    }
     tree.nodes[id.value].computed = .Some(to_bounds(p, dimensions))
-    let style = tree.nodes[id.value].style.clone()
-    if style.display == .None { return }
-    let border = resolved_edges(style.border, parent.width, tree.rem_size)
+    let display = tree.nodes[id.value].style.display
+    if display == .None { return }
+    let border = resolved_edges(tree.nodes[id.value].style.border, parent.width, tree.rem_size)
     tree.nodes[id.value].computed_border = border
-    let children = tree.nodes[id.value].children.clone()
-    if children.is_empty() { return }
-    let box = metrics(style, parent, forced, tree.rem_size)
-    let content_size = size(nonnegative(dimensions.width - box.extent.width), nonnegative(dimensions.height - box.extent.height))
+    let child_start = tree.nodes[id.value].children_start.to_u64()
+    let child_count = tree.nodes[id.value].children_len.to_u64()
+    if child_count == 0 { return }
+    let edge = add_edges(resolved_edges(tree.nodes[id.value].style.padding, parent.width, tree.rem_size), border)
+    let extent = edge_size(edge)
+    let container_flex = ContainerFlex {
+        display,
+        flex_direction: tree.nodes[id.value].style.flex_direction,
+        flex_wrap: tree.nodes[id.value].style.flex_wrap,
+        justify_content: tree.nodes[id.value].style.justify_content,
+        align_items: tree.nodes[id.value].style.align_items,
+    }
+    let content_size = size(nonnegative(dimensions.width - extent.width), nonnegative(dimensions.height - extent.height))
     let inner = size<Option<f32>>(.Some(content_size.width), .Some(content_size.height))
     let inside = available_inside(inner, available)
-    let plan = if style.display == .Grid { grid_plan(tree, id, inner, inside, true) }
-        else { flex_plan(tree, id, inner, inside, true) }
-    let content_origin = point(p.x + box.edge.left, p.y + box.edge.top)
-    for placement in plan.items {
+    let place_base = scratch.placements.len()
+    let _ = if display == .Grid { grid_plan(mut tree, mut scratch, id, inner, inside, true) }
+        else { flex_plan(mut tree, mut scratch, id, inner, inside, true) }
+    let place_end = scratch.placements.len()
+    let content_origin = point(p.x + edge.left, p.y + edge.top)
+    for pi in place_base..place_end {
+        let placement = scratch.placements[pi]
         let child = placement.id
-        let child_style = tree.nodes[child.value].style
+        let cstyle = tree.nodes[child.value].style
+        let inset = cstyle.inset
         let basis = placement.basis
-        let x = relative_offset(child_style.inset.left, child_style.inset.right, basis.width, tree.rem_size)
-        let y = relative_offset(child_style.inset.top, child_style.inset.bottom, basis.height, tree.rem_size)
-        arrange(mut tree, child, point(content_origin.x + placement.origin.x + x, content_origin.y + placement.origin.y + y),
-            basis, size<Option<f32>>(.Some(placement.extent.width), .Some(placement.extent.height)), available_inside(basis, inside))
+        let x = relative_offset(inset.left, inset.right, basis.width, tree.rem_size)
+        let y = relative_offset(inset.top, inset.bottom, basis.height, tree.rem_size)
+        let no_limits = cstyle.min_size.width == .Auto && cstyle.min_size.height == .Auto && cstyle.max_size.width == .Auto && cstyle.max_size.height == .Auto
+        let known_dim: Option<Size<f32>> = if no_limits && cstyle.display != .None && cstyle.padding.top == .Px(0.0) && cstyle.padding.right == .Px(0.0) && cstyle.padding.bottom == .Px(0.0) && cstyle.padding.left == .Px(0.0) && cstyle.border.top == .Px(0.0) && cstyle.border.right == .Px(0.0) && cstyle.border.bottom == .Px(0.0) && cstyle.border.left == .Px(0.0) {
+            .Some(placement.extent)
+        } else { .None }
+        arrange_with_size(mut tree, mut scratch, child, point(content_origin.x + placement.origin.x + x, content_origin.y + placement.origin.y + y),
+            basis, size<Option<f32>>(.Some(placement.extent.width), .Some(placement.extent.height)), available_inside(basis, inside), known_dim)
     }
-    let absolute_origin = point(p.x + border.left, p.y + border.top)
-    let absolute_size = size<Option<f32>>(.Some(nonnegative(dimensions.width - border.left - border.right)),
-        .Some(nonnegative(dimensions.height - border.top - border.bottom)))
-    for child in children {
-        let child_style = tree.nodes[child.value].style
-        if child_style.display == .None {
-            arrange(mut tree, child, content_origin, inner, no_forced_size(), inside)
-        } else if child_style.position == .Absolute {
-            arrange_absolute(mut tree, child, absolute_origin, absolute_size, inside, style, content_origin, content_size)
+    scratch.placements.truncate(place_base)
+    if place_end - place_base < child_count {
+        let absolute_origin = point(p.x + border.left, p.y + border.top)
+        let absolute_size = size<Option<f32>>(.Some(nonnegative(dimensions.width - border.left - border.right)),
+            .Some(nonnegative(dimensions.height - border.top - border.bottom)))
+        for ci in 0..child_count {
+            let child = tree.child_pool[child_start + ci]
+            let child_display = tree.nodes[child.value].style.display
+            let child_pos = tree.nodes[child.value].style.position
+            if child_display == .None {
+                arrange_with_size(mut tree, mut scratch, child, content_origin, inner, no_forced_size(), inside, .None)
+            } else if child_pos == .Absolute {
+                arrange_absolute(mut tree, mut scratch, child, absolute_origin, absolute_size, inside, container_flex, content_origin, content_size)
+            }
         }
     }
 }
@@ -365,20 +537,22 @@ priv fn absolute_offset(start: Option<f32>, end: Option<f32>, extent: Option<f32
 }
 
 priv fn arrange_absolute(
-    mut tree: LayoutTree, id: LayoutId, origin: Point<f32>, parent: Size<Option<f32>>, available: Size<AvailableSpace>,
-    container: LayoutStyle, content_origin: Point<f32>, content_size: Size<f32>
+    mut tree: LayoutTree, mut scratch: LayoutScratch, id: LayoutId, origin: Point<f32>, parent: Size<Option<f32>>, available: Size<AvailableSpace>,
+    container: ContainerFlex, content_origin: Point<f32>, content_size: Size<f32>
 ) {
-    let style = tree.nodes[id.value].style
-    let margin = resolved_edges(style.margin, parent.width, tree.rem_size)
-    let left = resolve_length(style.inset.left, parent.width, tree.rem_size)
-    let right = resolve_length(style.inset.right, parent.width, tree.rem_size)
-    let top = resolve_length(style.inset.top, parent.height, tree.rem_size)
-    let bottom = resolve_length(style.inset.bottom, parent.height, tree.rem_size)
+    let margin = resolved_edges(tree.nodes[id.value].style.margin, parent.width, tree.rem_size)
+    let inset = tree.nodes[id.value].style.inset
+    let box_size = tree.nodes[id.value].style.box_size
+    let align_self = tree.nodes[id.value].style.align_self
+    let left = resolve_length(inset.left, parent.width, tree.rem_size)
+    let right = resolve_length(inset.right, parent.width, tree.rem_size)
+    let top = resolve_length(inset.top, parent.height, tree.rem_size)
+    let bottom = resolve_length(inset.bottom, parent.height, tree.rem_size)
     let force = size<Option<f32>>(
-        if style.box_size.width == .Auto { absolute_axis(left, right, parent.width, margin.left + margin.right) } else { .None },
-        if style.box_size.height == .Auto { absolute_axis(top, bottom, parent.height, margin.top + margin.bottom) } else { .None }
+        if box_size.width == .Auto { absolute_axis(left, right, parent.width, margin.left + margin.right) } else { .None },
+        if box_size.height == .Auto { absolute_axis(top, bottom, parent.height, margin.top + margin.bottom) } else { .None }
     )
-    let s = measure(tree, id, parent, force, available)
+    let s = measure(mut tree, mut scratch, id, parent, force, available)
     let x = origin.x + absolute_offset(left, right, parent.width, s.width, margin.left, margin.right)
     let y = origin.y + absolute_offset(top, bottom, parent.height, s.height, margin.top, margin.bottom)
     if container.display == .Flex {
@@ -388,14 +562,14 @@ priv fn arrange_absolute(
         let leftover = size(content_size.width - s.width - margin.left - margin.right,
             content_size.height - s.height - margin.top - margin.bottom)
         let (main, _) = justify_space(container.justify_content, dimension(leftover, row), 1, reverse)
-        let cross = align_offset(flex_align(container.align_items, style.align_self), dimension(leftover, !row), cross_reverse)
+        let cross = align_offset(flex_align(container.align_items, align_self), dimension(leftover, !row), cross_reverse)
         let offset = axis_point(if reverse { dimension(leftover, row) - main } else { main },
             if cross_reverse { dimension(leftover, !row) - cross } else { cross }, row)
         if left.is_none() && right.is_none() { x = content_origin.x + margin.left + offset.x }
         if top.is_none() && bottom.is_none() { y = content_origin.y + margin.top + offset.y }
     }
     let p = point(x, y)
-    arrange(mut tree, id, p, parent, force, available)
+    arrange_with_size(mut tree, mut scratch, id, p, parent, force, available, .Some(s))
 }
 
 @derive(Copy)
@@ -404,11 +578,6 @@ priv struct Placement {
     priv origin: Point<f32>
     priv extent: Size<f32>
     priv basis: Size<Option<f32>>
-}
-
-priv struct Plan {
-    priv extent: Size<f32>
-    priv items: Vec<Placement>
 }
 
 @derive(Copy)
@@ -433,7 +602,7 @@ priv struct FlexItem {
 }
 
 @derive(Copy)
-priv struct FlexLine { priv start: u64, priv end: u64, priv main: f32, priv cross: f32, priv baseline: f32 }
+priv struct FlexLine { priv start: u64, priv end: u64, priv main: f32, priv cross: f32, priv baseline: f32, priv any_grow: bool, priv any_shrink: bool }
 
 priv fn edge_length(edges: Edges<Length>, row: bool, reverse: bool) -> Length {
     if row { if reverse { edges.right } else { edges.left } }
@@ -466,18 +635,18 @@ priv fn align_offset(align: AlignItems, free: f32, reverse: bool) -> f32 {
 }
 
 priv fn flex_item(
-    tree: LayoutTree, id: LayoutId, parent_style: LayoutStyle, inner: Size<Option<f32>>,
+    mut tree: LayoutTree, mut scratch: LayoutScratch, id: LayoutId, parent_align_items: AlignItems, inner: Size<Option<f32>>,
     available: Size<AvailableSpace>, row: bool, reverse: bool, cross_reverse: bool
 ) -> FlexItem {
+    let box = metrics(tree.nodes[id.value].style, inner, no_forced_size(), tree.rem_size)
+    let measured = measure_with_box(mut tree, mut scratch, id, inner, no_forced_size(), available, box)
     let style = tree.nodes[id.value].style
     let margin = resolved_edges(style.margin, inner.width, tree.rem_size)
-    let measured = measure(tree, id, inner, no_forced_size(), available)
-    let box = metrics(style, inner, no_forced_size(), tree.rem_size)
     let basis = resolve_length(style.flex_basis, axis_optional(inner, row), tree.rem_size) ?? dimension(measured, row)
     let min = dimension(box.min, row)
     let max = dimension(box.max, row)
     let node = tree.nodes[id.value]
-    if node.children.is_empty() && axis_length(style.min_size, row) == .Auto &&
+    if node.children_len == 0 && axis_length(style.min_size, row) == .Auto &&
         (style.overflow == .Visible || style.overflow == .Clip) {
         let intrinsic = dimension(node.min_content, row) + dimension(box.extent, row)
         let bound = axis_optional(box.known, row) ?? max
@@ -490,8 +659,8 @@ priv fn flex_item(
         auto_main_end: edge_length(style.margin, row, !reverse) == .Auto,
         auto_cross_start: edge_length(style.margin, !row, cross_reverse) == .Auto,
         auto_cross_end: edge_length(style.margin, !row, !cross_reverse) == .Auto,
-        align: flex_align(parent_style.align_items, style.align_self),
-        auto_cross: resolve_length(axis_length(style.box_size, !row), axis_optional(inner, !row), tree.rem_size).is_none(),
+        align: flex_align(parent_align_items, style.align_self),
+        auto_cross: axis_optional(box.known, !row).is_none(),
         frozen: false,
     }
 }
@@ -582,98 +751,135 @@ priv fn content_justify(a: AlignContent) -> JustifyContent {
 }
 
 priv fn flex_plan(
-    tree: LayoutTree, id: LayoutId, inner: Size<Option<f32>>, available: Size<AvailableSpace>, place: bool
-) -> Plan {
-    let node = tree.nodes[id.value]
-    let style = node.style
-    let block = style.display == .Block
-    let row = !block && (style.flex_direction == .Row || style.flex_direction == .RowReverse)
-    let reverse = !block && (style.flex_direction == .RowReverse || style.flex_direction == .ColumnReverse)
-    let cross_reverse = !block && style.flex_wrap == .WrapReverse
-    let wrap = !block && style.flex_wrap != .NoWrap
-    let gap = gaps(style, inner, tree.rem_size)
+    mut tree: LayoutTree, mut scratch: LayoutScratch, id: LayoutId, inner: Size<Option<f32>>, available: Size<AvailableSpace>, place: bool
+) -> Size<f32> {
+    let display = tree.nodes[id.value].style.display
+    let flex_direction = tree.nodes[id.value].style.flex_direction
+    let flex_wrap = tree.nodes[id.value].style.flex_wrap
+    let align_items = tree.nodes[id.value].style.align_items
+    let align_content = tree.nodes[id.value].style.align_content
+    let justify_content = tree.nodes[id.value].style.justify_content
+    let block = display == .Block
+    let row = !block && (flex_direction == .Row || flex_direction == .RowReverse)
+    let reverse = !block && (flex_direction == .RowReverse || flex_direction == .ColumnReverse)
+    let cross_reverse = !block && flex_wrap == .WrapReverse
+    let wrap = !block && flex_wrap != .NoWrap
+    let gap = gaps(tree.nodes[id.value].style, inner, tree.rem_size)
     let main_gap = dimension(gap, row)
     let cross_gap = dimension(gap, !row)
     let main_limit = axis_optional(inner, row)
     let cross_limit = axis_optional(inner, !row)
-    let items: Vec<FlexItem> = []
-    let lines: Vec<FlexLine> = []
-    let start: u64 = 0
+    let item_base = scratch.items.len()
+    let line_base = scratch.lines.len()
+    let start = item_base
     let used: f32 = 0.0
-    for child in node.children {
-        let child_style = tree.nodes[child.value].style
-        if child_style.display == .None || child_style.position == .Absolute { continue }
-        let item = flex_item(tree, child, style, inner, available, row, reverse, cross_reverse)
+    let any_grow = false
+    let any_shrink = false
+    let child_start = tree.nodes[id.value].children_start.to_u64()
+    let child_count = tree.nodes[id.value].children_len.to_u64()
+    for ci in 0..child_count {
+        let child = tree.child_pool[child_start + ci]
+        let child_display = tree.nodes[child.value].style.display
+        let child_pos = tree.nodes[child.value].style.position
+        if child_display == .None || child_pos == .Absolute { continue }
+        let item = flex_item(mut tree, mut scratch, child, align_items, inner, available, row, reverse, cross_reverse)
         let extent = item.main + dimension(edge_size(item.margin), row)
-        let front_gap = if items.len() == start { 0.0 } else { main_gap }
-        let limit = main_limit ?? if axis_available(available, row) == .MinContent { 0.0 } else { std.f32.MAX }
-        if wrap && items.len() > start && used + front_gap + extent > limit {
-            lines.push(FlexLine { start, end: items.len(), main: used, cross: 0.0, baseline: 0.0 })
-            start = items.len()
+        let cur_len = scratch.items.len()
+        let front_gap = if cur_len == start { 0.0 } else { main_gap }
+        let lim = main_limit ?? if axis_available(available, row) == .MinContent { 0.0 } else { std.f32.MAX }
+        if wrap && cur_len > start && used + front_gap + extent > lim {
+            scratch.lines.push(FlexLine { start, end: cur_len, main: used, cross: 0.0, baseline: 0.0, any_grow, any_shrink })
+            start = cur_len
             used = extent
-        } else { used += front_gap + extent }
-        items.push(item)
-    }
-    if items.len() > start { lines.push(FlexLine { start, end: items.len(), main: used, cross: 0.0, baseline: 0.0 }) }
-    let largest: f32 = 0.0
-    let total_cross = cross_gap * gap_count(lines.len())
-    for line in mut lines {
-        if !block && main_limit is .Some(n) {
-            line.main = distribute_flex(mut items, line.start, line.end, n, main_gap, row)
+            any_grow = item.grow > 0.0
+            any_shrink = item.shrink > 0.0
+        } else {
+            used += front_gap + extent
+            if item.grow > 0.0 { any_grow = true }
+            if item.shrink > 0.0 { any_shrink = true }
         }
-        largest = std.num.max(largest, line.main)
+        scratch.items.push(item)
+    }
+    if scratch.items.len() > start {
+        scratch.lines.push(FlexLine { start, end: scratch.items.len(), main: used, cross: 0.0, baseline: 0.0, any_grow, any_shrink })
+    }
+    let line_end = scratch.lines.len()
+    let line_count = line_end - line_base
+    let largest: f32 = 0.0
+    let total_cross = cross_gap * gap_count(line_count)
+    for li in line_base..line_end {
+        let line_start = scratch.lines[li].start
+        let line_item_end = scratch.lines[li].end
+        let line_main = scratch.lines[li].main
+        if !block && main_limit is .Some(n) {
+            let need_dist = (line_main < n && scratch.lines[li].any_grow) || (line_main > n && scratch.lines[li].any_shrink)
+            if need_dist {
+                line_main = distribute_flex(mut scratch.items, line_start, line_item_end, n, main_gap, row)
+                scratch.lines[li].main = line_main
+            }
+        }
+        largest = std.num.max(largest, line_main)
         let cross: f32 = 0.0
         let baseline: f32 = 0.0
         let baseline_after: f32 = 0.0
-        for k in line.start..line.end {
-            let item = items[k]
+        for k in line_start..line_item_end {
+            let item = scratch.items[k]
             if item.main != item.measured_main {
-                let forced = if row { size<Option<f32>>(.Some(item.main), .None) } else { size<Option<f32>>(.None, .Some(item.main)) }
-                items[k].cross = dimension(measure(tree, item.id, inner, forced, available), !row)
+                let skip_cross = tree.nodes[item.id.value].children_len == 0 && tree.nodes[item.id.value].min_content.height == tree.nodes[item.id.value].max_content.height
+                if !skip_cross {
+                    let forced = if row { size<Option<f32>>(.Some(item.main), .None) } else { size<Option<f32>>(.None, .Some(item.main)) }
+                    scratch.items[k].cross = dimension(measure(mut tree, mut scratch, item.id, inner, forced, available), !row)
+                }
             }
-            cross = std.num.max(cross, items[k].cross + dimension(edge_size(item.margin), !row))
+            let item_cross = scratch.items[k].cross
+            cross = std.num.max(cross, item_cross + dimension(edge_size(item.margin), !row))
             if row && item.align == .Baseline && !item.auto_cross_start && !item.auto_cross_end {
-                baseline = std.num.max(baseline, item.margin.top + items[k].cross)
+                baseline = std.num.max(baseline, item.margin.top + item_cross)
                 baseline_after = std.num.max(baseline_after, item.margin.bottom)
             }
         }
         cross = std.num.max(cross, baseline + baseline_after)
-        line.cross = cross
-        line.baseline = baseline
+        scratch.lines[li].cross = cross
+        scratch.lines[li].baseline = baseline
         total_cross += cross
     }
     let extent = axis_size(largest, total_cross, row)
-    let placements: Vec<Placement> = []
-    if !place || lines.is_empty() { return Plan { extent, items: placements } }
+    if !place || line_count == 0 {
+        scratch.items.truncate(item_base)
+        scratch.lines.truncate(line_base)
+        return extent
+    }
     let final_main = main_limit ?? largest
     let final_cross = cross_limit ?? total_cross
     let cross_free = final_cross - total_cross
     let (cross_cursor, extra_cross_gap): (f32, f32) = if wrap {
-        justify_space(content_justify(style.align_content), cross_free, lines.len(), cross_reverse)
+        justify_space(content_justify(align_content), cross_free, line_count, cross_reverse)
     } else { (0.0, 0.0) }
-    let line_stretch = if wrap && style.align_content == .Stretch { nonnegative(cross_free) / lines.len().to_f32() } else { 0.0 }
-    for line in lines {
+    let line_stretch = if wrap && align_content == .Stretch { nonnegative(cross_free) / line_count.to_f32() } else { 0.0 }
+    for li in line_base..line_end {
+        let line = scratch.lines[li]
         let line_cross = if wrap { line.cross + line_stretch } else { final_cross }
         let available_main = final_main - line.main
         let auto_count: u64 = 0
         for k in line.start..line.end {
-            if items[k].auto_main_start { auto_count += 1 }
-            if items[k].auto_main_end { auto_count += 1 }
+            if scratch.items[k].auto_main_start { auto_count += 1 }
+            if scratch.items[k].auto_main_end { auto_count += 1 }
         }
         let auto_main = if auto_count > 0 { nonnegative(available_main) / auto_count.to_f32() } else { 0.0 }
         let (cursor, extra_gap): (f32, f32) = if block || auto_main > 0.0 { (0.0, 0.0) }
-            else { justify_space(style.justify_content, available_main, line.end - line.start, reverse) }
+            else { justify_space(justify_content, available_main, line.end - line.start, reverse) }
         for k in line.start..line.end {
-            let item = items[k]
-            let child = tree.nodes[item.id.value].style
+            let item = scratch.items[k]
             let before = edge_start(item.margin, row, reverse)
             let after = edge_end(item.margin, row, reverse)
             let cross_before = edge_start(item.margin, !row, cross_reverse)
             let cross_after = edge_end(item.margin, !row, cross_reverse)
             let free_cross = line_cross - cross_before - cross_after
-            let child_box = metrics(child, inner, no_forced_size(), tree.rem_size)
             let stretch = (block || item.align == .Stretch) && item.auto_cross && !item.auto_cross_start && !item.auto_cross_end
-            let cross_size = if stretch { limit(free_cross, dimension(child_box.min, !row), dimension(child_box.max, !row)) } else { item.cross }
+            let cross_size = if stretch {
+                let child_box = metrics(tree.nodes[item.id.value].style, inner, no_forced_size(), tree.rem_size)
+                limit(free_cross, dimension(child_box.min, !row), dimension(child_box.max, !row))
+            } else { item.cross }
             let cross_slack = free_cross - cross_size
             let align = if item.auto_cross_start {
                 if item.auto_cross_end { nonnegative(cross_slack) * 0.5 } else { nonnegative(cross_slack) }
@@ -682,7 +888,7 @@ priv fn flex_plan(
             let cross = if row && item.align == .Baseline && !item.auto_cross_start && !item.auto_cross_end {
                 if cross_reverse { cross_cursor + line_cross - line.baseline } else { cross_cursor + line.baseline - cross_size }
             } else { cross_cursor + cross_before + align }
-            placements.push(Placement {
+            scratch.placements.push(Placement {
                 id: item.id,
                 origin: axis_point(if reverse { final_main - cursor - item.main } else { cursor },
                     if cross_reverse { final_cross - cross - cross_size } else { cross }, row),
@@ -693,7 +899,9 @@ priv fn flex_plan(
         }
         cross_cursor += line_cross + cross_gap + extra_cross_gap
     }
-    Plan { extent, items: placements }
+    scratch.items.truncate(item_base)
+    scratch.lines.truncate(line_base)
+    extent
 }
 
 priv struct GridItem {
@@ -802,32 +1010,35 @@ priv fn solve_tracks(
     values
 }
 
-priv fn grid_plan(tree: LayoutTree, id: LayoutId, inner: Size<Option<f32>>, available: Size<AvailableSpace>, place: bool) -> Plan {
-    let node = tree.nodes[id.value]
-    let style = node.style
-    let columns = std.num.max(1, std.num.max(style.grid_cols, style.grid_column_tracks.len()))
-    let rows = std.num.max(style.grid_rows, style.grid_row_tracks.len())
-    for child in node.children {
+priv fn grid_plan(mut tree: LayoutTree, mut scratch: LayoutScratch, id: LayoutId, inner: Size<Option<f32>>, available: Size<AvailableSpace>, place: bool) -> Size<f32> {
+    let columns = std.num.max(1, std.num.max(tree.nodes[id.value].style.grid_cols, tree.nodes[id.value].style.grid_column_tracks.len()))
+    let rows = std.num.max(tree.nodes[id.value].style.grid_rows, tree.nodes[id.value].style.grid_row_tracks.len())
+    let child_start = tree.nodes[id.value].children_start.to_u64()
+    let child_count = tree.nodes[id.value].children_len.to_u64()
+    for ci in 0..child_count {
+        let child = tree.child_pool[child_start + ci]
         let item = tree.nodes[child.value].style
         if item.display == .None || item.position == .Absolute { continue }
         let start = grid_start(item.grid_column_start)
         columns = std.num.max(columns, (start ?? 0) + std.num.max(1, item.col_span))
     }
-    let gap = gaps(style, inner, tree.rem_size)
+    let gap = gaps(tree.nodes[id.value].style, inner, tree.rem_size)
     let items: Vec<GridItem> = []
     let col: u64 = 0
     let row: u64 = 0
     for phase in 0..3 {
-        for sequence in 0..node.children.len() {
-            let child = node.children[sequence]
-            let item = tree.nodes[child.value].style
-            if item.display == .None || item.position == .Absolute { continue }
-            let fixed_col = grid_start(item.grid_column_start)
-            let fixed_row = grid_start(item.grid_row_start)
+        for sequence in 0..child_count {
+            let child = tree.child_pool[child_start + sequence]
+            let child_display = tree.nodes[child.value].style.display
+            let child_pos = tree.nodes[child.value].style.position
+            if child_display == .None || child_pos == .Absolute { continue }
+            let fixed_col = grid_start(tree.nodes[child.value].style.grid_column_start)
+            let fixed_row = grid_start(tree.nodes[child.value].style.grid_row_start)
             let kind = if fixed_row.is_some() { if fixed_col.is_some() { 0 } else { 1 } } else { 2 }
             if phase != kind { continue }
-            let cols = std.num.min(columns, std.num.max(1, item.col_span))
-            let span = std.num.max(1, item.row_span)
+            let cols = std.num.min(columns, std.num.max(1, tree.nodes[child.value].style.col_span))
+            let span = std.num.max(1, tree.nodes[child.value].style.row_span)
+            let child_margin = resolved_edges(tree.nodes[child.value].style.margin, .None, tree.rem_size)
             let x = fixed_col ?? if phase == 2 { col } else { 0 }
             let y = fixed_row ?? row
             if phase == 1 {
@@ -847,36 +1058,36 @@ priv fn grid_plan(tree: LayoutTree, id: LayoutId, inner: Size<Option<f32>>, avai
                 col = x + cols
                 row = y
             }
-            let intrinsic = measure(tree, child, no_forced_size(), no_forced_size(), available)
-            items.push(GridItem { id: child, sequence, col: x, row: y, cols, rows: span, extent: intrinsic, margin: resolved_edges(item.margin, .None, tree.rem_size) })
+            let intrinsic = measure(mut tree, mut scratch, child, no_forced_size(), no_forced_size(), available)
+            items.push(GridItem { id: child, sequence, col: x, row: y, cols, rows: span, extent: intrinsic, margin: child_margin })
             rows = std.num.max(rows, y + span)
         }
     }
-    let widths = solve_tracks(style.grid_column_tracks, columns, items, gap.width, inner.width, tree.rem_size, true)
+    let widths = solve_tracks(tree.nodes[id.value].style.grid_column_tracks, columns, items, gap.width, inner.width, tree.rem_size, true)
     for item in mut items {
         let width = axis_track_total(widths, item.col, item.cols, gap.width)
-        let item_style = tree.nodes[item.id.value].style
         let basis = size<Option<f32>>(.Some(width), .None)
-        let margin = resolved_edges(item_style.margin, basis.width, tree.rem_size)
-        let force = if item_style.box_size.width == .Auto {
+        let margin = resolved_edges(tree.nodes[item.id.value].style.margin, basis.width, tree.rem_size)
+        let force = if tree.nodes[item.id.value].style.box_size.width == .Auto {
             size<Option<f32>>(.Some(nonnegative(width - margin.left - margin.right)), .None)
         } else { no_forced_size() }
         item.margin = margin
-        item.extent = measure(tree, item.id, basis, force, available_inside(basis, available))
+        item.extent = measure(mut tree, mut scratch, item.id, basis, force, available_inside(basis, available))
     }
-    let heights = solve_tracks(style.grid_row_tracks, rows, items, gap.height, inner.height, tree.rem_size, false)
+    let heights = solve_tracks(tree.nodes[id.value].style.grid_row_tracks, rows, items, gap.height, inner.height, tree.rem_size, false)
     let grid_height = axis_track_total(heights, 0, rows, gap.height)
-    if style.align_content == .Stretch && rows > 0 && inner.height is .Some(height) && height > grid_height {
+    let style_align_content = tree.nodes[id.value].style.align_content
+    if style_align_content == .Stretch && rows > 0 && inner.height is .Some(height) && height > grid_height {
         let auto: u64 = 0
-        for i in 0..rows { if track_at(style.grid_row_tracks, i, false) == .Auto { auto += 1 } }
+        for i in 0..rows { if track_at(tree.nodes[id.value].style.grid_row_tracks, i, false) == .Auto { auto += 1 } }
         if auto > 0 {
             let extra = (height - grid_height) / auto.to_f32()
-            for i in 0..rows { if track_at(style.grid_row_tracks, i, false) == .Auto { heights[i] += extra } }
+            for i in 0..rows { if track_at(tree.nodes[id.value].style.grid_row_tracks, i, false) == .Auto { heights[i] += extra } }
         }
     }
     let extent = size(axis_track_total(widths, 0, columns, gap.width), axis_track_total(heights, 0, rows, gap.height))
-    let placements: Vec<Placement> = []
-    if !place { return Plan { extent, items: placements } }
+    if !place { return extent }
+    let style_align_items = tree.nodes[id.value].style.align_items
     items.sort_by_key { item => item.sequence }
     for item in items {
         let child = tree.nodes[item.id.value].style
@@ -884,18 +1095,18 @@ priv fn grid_plan(tree: LayoutTree, id: LayoutId, inner: Size<Option<f32>>, avai
         let cell_h = axis_track_total(heights, item.row, item.rows, gap.height)
         let x = axis_track_total(widths, 0, item.col, gap.width) + (if item.col == 0 { 0.0 } else { gap.width }) + item.margin.left
         let y = axis_track_total(heights, 0, item.row, gap.height) + (if item.row == 0 { 0.0 } else { gap.height }) + item.margin.top
-        let align = flex_align(style.align_items, child.align_self)
+        let align = flex_align(style_align_items, child.align_self)
         let basis = size<Option<f32>>(.Some(cell_w), .Some(cell_h))
         let box = metrics(child, basis, no_forced_size(), tree.rem_size)
         let width = box.known.width ?? limit(cell_w - item.margin.left - item.margin.right, box.min.width, box.max.width)
         let height = if box.known.height.is_none() && align == .Stretch {
             limit(cell_h - item.margin.top - item.margin.bottom, box.min.height, box.max.height)
         } else { box.known.height ?? item.extent.height }
-        placements.push(Placement { id: item.id,
+        scratch.placements.push(Placement { id: item.id,
             origin: point(x, y + align_offset(align, cell_h - height - item.margin.top - item.margin.bottom, false)),
             extent: size(width, height), basis })
     }
-    Plan { extent, items: placements }
+    extent
 }
 
 priv fn grid_start(line: Option<u64>) -> Option<u64> {
