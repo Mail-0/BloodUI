@@ -123,10 +123,10 @@ test "rune perf-bench ports render expected nodes and state transitions" {
     let ed_b = RuneEditorBench.open()?
     defer ed_b.close()
     let orig_len = ed_b.paragraphs[ed_b.caret_para].len()
-    let _ = ed_b.frame()?
+    let ef1 = ed_b.frame()?
     assert ed_b.paragraphs[ed_b.caret_para].len() == orig_len + 1
-    let _ = ed_b.frame()?
-    assert ed_b.paragraphs[ed_b.caret_para].len() == orig_len
+    let ef2 = ed_b.frame()?
+    assert ed_b.paragraphs[ed_b.caret_para].len() == orig_len && bench_frame_text(ef1) != bench_frame_text(ef2)
 
     let hit_b = RuneHitBench.open(false)?
     defer hit_b.close()

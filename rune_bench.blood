@@ -509,7 +509,7 @@ pub fn RuneEditorBench.open() -> RuneEditorBench fails { WindowError, FontError,
     errdefer cx.close()
     let id = open_rune_window(mut cx, "Rune editor_typing", 820.0, 900.0)?
     let paragraphs = rune_editor_paragraphs(48)
-    let caret_para: u64 = 24
+    let caret_para: u64 = 2
     let caret_col = paragraphs[caret_para].len() / 2
     cx.windows[id.value].begin_ui()
     let root = build_rune_editor_root(paragraphs, mut cx.windows[id.value].ui)
