@@ -17,11 +17,38 @@ It provides both a native window host (backed by Blood's `ui.WindowHost`) and a 
 | `registry/`, `cli/`, `site/` | Copy-in `.blood` UI kit components (`bloodui.kit`), native `blood-ui` CLI, and static Astro docs/registry site |
 | `c_abi.blood`, `crates/gpui-compat/` | C ABI for the BloodUI engine and a Rust compatibility crate for the core GPUI application API |
 
-`NativeWindow` opens native OS windows, presents `NativeFrame`s via `ui.WindowHost`, polls native input and display scale changes, updates the native cursor, accesses the native clipboard, and uploads decoded images and rasterized SVGs. `NativeApp` routes events to windows sharing one `App`, and `WindowManager` provides equivalent routing for headless windows. File pickers use `osascript` on macOS or `zenity` on Linux; the headless host returns no selection.
+## Use BloodUI in a Rust GPUI app
 
-BloodUI compiles menus and accessibility trees for the native host and routes menu, accessibility, and file-drop events when supplied. The pinned host still lacks native menu installation and context menu display, OS file-drop delivery, and Linux accessibility export. The macOS host supports accessibility tree updates and announcements. Native IME is not bridged.
+The [BloodUI-backed `gpui` crate](crates/gpui-compat/README.md) is a source-level drop-in for the core GPUI 0.2.2 API on macOS and Linux. Keep your `gpui` imports and use Cargo to swap the implementation. It is not a replacement for every upstream element, custom element lifecycle, platform option, key context expression, or OS integration.
 
-Rust applications using GPUI 0.2.2 can try the [BloodUI-backed `gpui` crate](crates/gpui-compat/README.md) on Linux and macOS. It provides the core app, entity, element, input and task APIs, not the entire upstream surface.
+Clone the full BloodUI checkout. With Rust 1.86 or newer and Blood 0.0.25 installed, add the patch to your application's root `Cargo.toml` (the workspace root for a Cargo workspace):
+
+```toml
+[dependencies]
+gpui = "=0.2.2"
+
+[patch.crates-io]
+gpui = { path = "/path/to/BloodUI/crates/gpui-compat" }
+```
+
+If your lockfile selects a different GPUI version, run `cargo update -p gpui --precise 0.2.2`. The patch applies to crates.io dependencies, not dependencies that point at GPUI's Git repository. Use `cargo tree -p gpui` to check that Cargo selected your local checkout.
+
+From the BloodUI checkout, build and run the [counter example](crates/gpui-compat/examples/counter.rs):
+
+```sh
+cargo test --manifest-path crates/gpui-compat/Cargo.toml
+cargo build --examples --manifest-path crates/gpui-compat/Cargo.toml
+cargo run --manifest-path crates/gpui-compat/Cargo.toml --example counter -- --headless
+cargo run --manifest-path crates/gpui-compat/Cargo.toml --example counter
+```
+
+The headless run clicks the laid-out button and prints `Count: 1`; the native run opens a window where you can click the button or press Enter. The counter changes its entity state and calls `cx.notify()` to redraw.
+
+Cargo builds and links a BloodUI shared library for the current host. Rust keeps app state, listeners, and futures; the [C ABI](crates/gpui-compat/README.md#c-abi-v2) passes element trees to BloodUI for layout, text metrics, hit testing, scene compilation, and native presentation. See the [Rust setup guide](https://blood-ui.com/docs/gpui#rust-drop-in) for native dependencies, compiler overrides, and running binaries outside Cargo.
+
+## Port a GPUI view to Bloodlang
+
+For a native Bloodlang app, use `bloodui` directly. The [Bloodlang GPUI parity guide](https://blood-ui.com/docs/gpui#bloodlang-parity) maps the GPUI concepts to BloodUI APIs. Start headless to test entity updates without opening a window:
 
 ```blood
 let cx = TestAppContext.new()
@@ -40,9 +67,15 @@ Stored callbacks must be noncapturing on Blood 0.0.23.
 
 Use `Render` for mutable entity-backed views and `RenderOnce` for consuming components. Wrap a `RenderOnce` value in `component(value)` to pass it to `child` or `Window.render`. An entity that implements `Render` can be placed directly in a child tree; render that tree with `Window.render_with_app`, or render a type-erased `AnyView` with `Window.render_view`.
 
-A div can register input handlers on its rendered hitbox. Call `track_focus(handle)` to give it focus on a left press and route key and action handlers through the current focus path. State styles are applied during paint, in hover, active, then focus order; use normal styles for layout changes.
+A `Div` implements `Styled` shorthands such as `flex_col()`, `p_4()`, and `gap_2()`. Its `InteractiveElement` handlers, such as `on_click` and `on_mouse_down`, use the rendered hitbox. Call `track_focus(handle)` to give it focus on a left press and route key and action handlers through the current focus path. State styles are applied during paint, in hover, active, then focus order; use normal styles for layout changes.
 
-Use `list(state, render_item)` to render variable-height rows from `ListState`. For popovers, place `anchored().position(point).anchor(corner).child(content)` inside `deferred(...).with_priority(priority)` to clamp to the viewport and paint above the normal tree. Higher priorities paint later, with tree order breaking ties.
+Use `ListState.new(heights, scroll_handle)` with `list(state, render_item)` to render only the visible variable-height rows. Supply one height per row; use `UniformList` when all rows have the same height. For popovers, place `anchored().position(point).anchor(corner).child(content)` inside `deferred(...).with_priority(priority)` to clamp to the viewport and paint above the normal tree. Higher priorities paint later, with tree order breaking ties.
+
+Use `ForegroundExecutor` (via `App.spawn` or `App.spawn_with`) to apply results to app state and `BackgroundExecutor` (via `App.background_spawn`) for worker jobs. Use `Task<T>` to check readiness and take or join results. `TestAppContext.run_until_parked()` and `advance_clock(ms)` let tests drive foreground work and timers.
+
+`TextSystem` handles OpenType shaping and bidi runs. Use `ImeState` for grapheme-aware editing, preedit, commit, and cancel. For native IME, register `Window.set_ime_handler` and use `NativeWindow.set_ime_cursor` to position the candidate UI. The pinned host bridges native IME on macOS and on Wayland where text-input-v3 is available, not on X11.
+
+`NativeApp` routes input to windows sharing one app. `NativeWindow` uses `pkg/ui` for presentation, native clipboard, cursor, and scale changes, and uploads decoded images and rasterized SVGs. File pickers use `osascript` on macOS or `zenity` on Linux; the headless host returns no selection.
 
 `LayoutStyle` keeps hot flex/box/padding fields inline and stores rare layout fields (`min_size`, `max_size`, `margin`, `border`, `inset`) in `rare: Vec<RareLayout>` and grid fields in `grid: Vec<GridStyle>`. For high-throughput views, build directly into the window's per-frame `Ui` arena with `Div.push(child, mut ui)`, `Div.push_text(shared, mut ui)` (`SharedString` pre-hashed strings for zero-clone borrowed text shaping), `Window.begin_ui()`, `Window.finish_ui(root)`, or `Window.render_ui(root)`. `LayoutTree` incrementally reuses unchanged and purely translated subtrees across frames and invalidates on style, child, measured-content, font/rem, or viewport changes.
 
@@ -65,18 +98,25 @@ Each frame times layout, prepaint, and paint (`render_ns`) separately from `comp
 
 ## GPUI parity matrix
 
-Parity here means the behavior ports to BloodUI, not that Rust source builds unchanged. The headless suite ports [GPUI example flows](https://github.com/zed-industries/gpui/tree/dae5f99965b8da7f845223060411f6ad9058de72/crates/gpui/examples) and exercises native frame and event adapters without opening a desktop surface. The matrix describes current capabilities; the benchmark comparisons below describe the versions measured.
+Parity here means the behavior ports to BloodUI, not that all Rust source builds unchanged. The [conformance suite](gpui_conformance_tests.blood) ports [GPUI example flows](https://github.com/zed-industries/gpui/tree/dae5f99965b8da7f845223060411f6ad9058de72/crates/gpui/examples): hello world, counter, images and SVG, lists, text input, drops, async, and multi-window routing. It exercises native frame and event adapters without opening a desktop surface. Run it from the repo root:
+
+```sh
+blood test -k "GPUI conformance"
+blood test
+```
+
+The matrix describes Bloodlang capabilities and limits of the [pinned upstream host](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46/pkg/ui), not Rust crate coverage. The benchmark comparisons below describe the versions measured.
 
 | Area | Status | Coverage and differences |
 | --- | --- | --- |
 | App, entities, and views | Parity | `App`, `Entity`, `Render`, `RenderOnce`, `AnyView`, and `Context.notify` support the same entity-backed view and update flow. |
 | Layout and styling | BloodUI equivalent | `Styled` shorthands, Flexbox, and basic Grid use a retained `LayoutTree` and per-frame `Ui` arena. |
 | Elements and virtualization | BloodUI equivalent | `Div`, `InteractiveElement`, `list()`, `UniformList`, `anchored()`, `deferred()`, `Img`, `Svg`, and `Canvas` cover composition, visible rows, overlays, and scene drawing. Headless images use explicit sprite registration instead of GPUI's asset source API. |
-| Text and IME | Partial | OpenType shaping, bidi runs, and grapheme editing are supported. `ImeState` handles headless preedit, commit, and cancel; native IME is not bridged by the pinned host. |
+| Text and IME | Host-dependent | OpenType shaping, bidi runs, grapheme editing, and headless IME work without a desktop. Native IME is bridged on macOS and Wayland with text-input-v3, not X11. |
 | Input, focus, and drag-and-drop | Partial | `FocusHandle`, `Keymap`, and actions route input. `DragDropState` supports hit-tested internal drags and synthetic file drops; it does not mirror GPUI drag callbacks, and native OS file-drop delivery is a host gap. |
 | Async runtime | BloodUI equivalent | The foreground and background executors, `Task<T>`, `background_spawn`, `Timer`, and `WakeupHandle` support work completion and deterministic headless time. Tests drive redraw when the timer is ready. |
-| Multi-window and native host | Partial | `WindowManager` and `NativeApp` route by window ID; `compile_frame` prepares render commands, and `NativeWindow` presents frames and accesses the native clipboard. File pickers use `osascript` on macOS and `zenity` on Linux. The host supports macOS accessibility, but not Linux accessibility export, native menu installation, or native context menu display. |
-| Testing | BloodUI equivalent | `TestAppContext` and `gpui_conformance_tests.blood` cover the ported flows. Run `blood test -k "GPUI conformance"` or the full suite with `blood test`. Synthetic native handles do not verify live OS behavior. |
+| Multi-window and native host | Host-dependent | `WindowManager` and `NativeApp` route by window ID. Native windows present frames and access the OS clipboard. The macOS host supports accessibility tree updates and announcements; upstream `pkg/ui` does not export Linux accessibility or provide native menu installation or context menu display. BloodUI can still build menu data and route synthetic menu actions. |
+| Testing | BloodUI equivalent | `TestAppContext` drives deterministic layout, paint, and input. Synthetic native handles cover frame and event adapters, not live OS behavior. See the [site conformance guide](https://blood-ui.com/docs/gpui#conformance) for the coverage boundary. |
 
 ## GPUI comparison
 

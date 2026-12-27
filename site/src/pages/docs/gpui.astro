@@ -1,0 +1,106 @@
+---
+import Base from "../../layouts/Base.astro";
+import { Code } from "astro:components";
+
+const repo = "https://github.com/Mail-0/BloodUI/blob/main";
+const pinnedUi = "https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46/pkg/ui";
+const patch = `[dependencies]
+gpui = "=0.2.2"
+
+[patch.crates-io]
+gpui = { path = "/path/to/BloodUI/crates/gpui-compat" }`;
+const rustCommands = `cargo test --manifest-path crates/gpui-compat/Cargo.toml
+cargo build --examples --manifest-path crates/gpui-compat/Cargo.toml
+cargo run --manifest-path crates/gpui-compat/Cargo.toml --example counter -- --headless
+cargo run --manifest-path crates/gpui-compat/Cargo.toml --example counter`;
+const counter = `impl Counter {
+    fn increment(&mut self, cx: &mut Context<Self>) {
+        self.0 += 1;
+        cx.notify();
+    }
+}`;
+const abi = `blood build . --emit cdylib --emit-header bloodui_compat.h -o libbloodui_compat.so`;
+const bloodView = `impl Render for GpuiCount {
+    fn render(mut count: Self, mut _: Window, mut _: Context<Self>) -> AnyElement {
+        let value = count.value
+        div().flex().flex_col().child(text("Count: $value")).child(gpui_increment_button()).into_element()
+    }
+}`;
+const conformance = `blood test -k "GPUI conformance"
+blood test`;
+---
+<Base title="GPUI compatibility | BloodUI" description="Run a Rust GPUI app on BloodUI or port a view to Bloodlang. Check conformance and native host limits.">
+  <h1>GPUI compatibility</h1>
+  <p>Keep your Rust app and swap in a BloodUI-backed <code>gpui</code> crate, or port your views to Bloodlang. The Rust crate targets the core GPUI 0.2.2 API; the Bloodlang guide covers equivalent behavior, not identical source code.</p>
+  <ul>
+    <li><a href="#rust-drop-in">Rust GPUI drop-in</a></li>
+    <li><a href="#bloodlang-parity">Bloodlang GPUI parity</a></li>
+    <li><a href="#conformance">Conformance suite and parity matrix</a></li>
+  </ul>
+
+  <h2 id="rust-drop-in">Rust GPUI drop-in</h2>
+  <p>Clone the full <a href="https://github.com/Mail-0/BloodUI">BloodUI repository</a>, not just <code>crates/gpui-compat</code>. Use Rust 1.86 or newer and Blood 0.0.25 on macOS or Linux. Build on the target host; the compatibility crate does not cross-compile the BloodUI library.</p>
+  <h3>Patch Cargo</h3>
+  <p>Keep your <code>use gpui::…</code> imports. Use a crates.io dependency on <code>gpui</code> 0.2.2 and put the patch in the root <code>Cargo.toml</code> (the workspace root for a Cargo workspace):</p>
+  <Code code={patch} lang="toml" theme="github-dark-default" />
+  <p>Replace the path with your checkout. A crates.io patch does not override a Git dependency. If your lockfile selects another GPUI version, run <code>cargo update -p gpui --precise 0.2.2</code>, then use <code>cargo tree -p gpui</code> to confirm that Cargo selected the local path.</p>
+
+  <h3>Run the counter</h3>
+  <p>From the BloodUI checkout, run the tests, build the examples, and run the <a href={`${repo}/crates/gpui-compat/examples/counter.rs`}>counter</a> headlessly or in a native window:</p>
+  <Code code={rustCommands} lang="sh" theme="github-dark-default" />
+  <p>The headless run uses <code>TestAppContext</code> to click inside the laid-out button, drains pending work, and prints <code>Count: 1</code>. In the native run, click the button or press Enter. Both routes update the same entity and notify the view:</p>
+  <Code code={counter} lang="rust" theme="github-dark-default" />
+  <p>If the native window does not open, check the <a href={`${pinnedUi}#readme`}>upstream native prerequisites</a>. Headless runs do not need a desktop surface. Set <code>BLOOD</code> to override the Blood compiler and <code>BLOOD_CC</code> to override its native C compiler.</p>
+
+  <h3>How the C ABI works</h3>
+  <p>Rust owns app state, closures, listeners, key bindings, and futures. The crate sends each frame's element tree over the C ABI. BloodUI performs layout, prepaint, scene compilation, clipped hit testing, text measurement, and native presentation. Input from the host comes back over the ABI for Rust to route. Headless mode uses the same engine without creating a native window.</p>
+  <p>Cargo generates the header and links the shared library. To generate them yourself from the BloodUI root:</p>
+  <Code code={abi} lang="sh" theme="github-dark-default" />
+  <p>Use <code>.dylib</code> on macOS. When running a binary outside Cargo, distribute <code>libbloodui_compat.so</code> or <code>libbloodui_compat.dylib</code> from Cargo's build output and make it visible to the system loader. See the <a href={`${repo}/crates/gpui-compat/README.md#c-abi-v2`}>C ABI v2 reference</a> for thread, handle, and frame rules.</p>
+  <p>Expect core entities and views, <code>div()</code>, common style builders, focus, mouse and key handlers, and executors. Do not assume that all upstream elements, custom element lifecycles, platform options, key context expressions, or OS integrations are available through the Rust crate.</p>
+
+  <h2 id="bloodlang-parity">Bloodlang GPUI parity</h2>
+  <p>Use <code>bloodui</code> directly when writing a Bloodlang app. Follow the <a href="/docs">BloodUI package setup</a> to grant the renderer's FFI and callback permissions. Use <code>TestAppContext</code> to test a port before opening native windows.</p>
+
+  <h3>Views and components</h3>
+  <p>Implement <code>Render</code> for a mutable entity-backed view. Add the entity directly as a child and render the tree with <code>Window.render_with_app</code>. Convert an entity with <code>into_any_view()</code> when the view type needs to be erased, and render it with <code>Window.render_view</code>. Implement <code>RenderOnce</code> for a component consumed at render time and pass <code>component(value)</code> to <code>child</code> or <code>Window.render</code>.</p>
+  <p>The <a href={`${repo}/gpui_conformance_tests.blood`}>Bloodlang counter</a> builds the text and button from an entity. Its click handler updates that entity and calls <code>Context.notify()</code>:</p>
+  <Code code={bloodView} lang="rust" theme="github-dark-default" />
+
+  <h3>Style, input, and lists</h3>
+  <p>Chain <code>Styled</code> shorthands such as <code>flex_col()</code>, <code>p_4()</code>, and <code>gap_2()</code> on a <code>Div</code>. Set layout on the base style and use <code>hover</code>, <code>active</code>, and <code>focus</code> for visual feedback. State styles apply at paint time in that order, so they do not reflow the tree.</p>
+  <p>Use <code>InteractiveElement</code> handlers like <code>on_click</code> and <code>on_mouse_down</code> for the rendered hitbox. Give the div a <code>FocusHandle</code> with <code>track_focus(handle)</code> so a left press can focus it and key and action handlers can route along the focus path.</p>
+  <p>For rows of different heights, create <code>ListState.new(heights, scroll_handle)</code> with one height per row, then call <code>list(state, render_item)</code>. The renderer takes a row index and is called for the visible range. Use <code>UniformList</code> when all rows have the same height.</p>
+
+  <h3>Tasks and timers</h3>
+  <p>Use <code>App.spawn</code> or <code>App.spawn_with</code> to schedule a job with app access on the <code>ForegroundExecutor</code>. Use <code>App.background_spawn</code> for portable work on the <code>BackgroundExecutor</code>. A <code>Task&lt;T&gt;</code> lets you check readiness and retrieve a result with <code>try_take</code> or <code>join</code>. Apply worker results in the foreground. In a test, drive foreground jobs with <code>TestAppContext.run_until_parked()</code> and timers with <code>advance_clock(ms)</code>; invalidate or update the view when it needs to redraw.</p>
+
+  <h3>Text and native windows</h3>
+  <p><code>TextSystem</code> shapes OpenType fonts and lays out bidirectional runs. Use <code>ImeState</code> for text, selection, grapheme-aware edits, and preedit, commit, or cancel. For native composition, register <code>Window.set_ime_handler</code> and send the caret rectangle and UTF-16 selection to <code>NativeWindow.set_ime_cursor</code>. The native bridge works on macOS and Wayland with text-input-v3, but not on X11.</p>
+  <p>Use <code>NativeApp</code> to route multiple native windows through a shared <code>App</code>. <code>NativeWindow</code> handles presentation, clipboard, cursor, and display scale through <code>pkg/ui</code>. File dialogs use <code>osascript</code> on macOS and <code>zenity</code> on Linux; headless dialogs return no selection.</p>
+
+  <h2 id="conformance">Conformance suite and parity matrix</h2>
+  <p>The <a href={`${repo}/gpui_conformance_tests.blood`}>conformance suite</a> ports GPUI example flows: hello world and counter, fitted images and SVGs, virtualized scrolling, grapheme editing and IME, drops, async updates, and multi-window input. It also exercises native frame compilation and event translation with a synthetic handle, without opening a desktop surface. Run the focused suite or all BloodUI tests from the repository root:</p>
+  <Code code={conformance} lang="sh" theme="github-dark-default" />
+  <p>This matrix describes Bloodlang behavior and the <a href={pinnedUi}>pinned upstream <code>pkg/ui</code> host</a>, not the Rust crate's API coverage.</p>
+  <div class="table-wrap" tabindex="0" role="region" aria-label="GPUI parity matrix">
+    <table>
+      <thead><tr><th scope="col">Area</th><th scope="col">What works</th><th scope="col">Differences and limits</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Views and layout</th><td>Entities, render traits, style builders, Flexbox, basic Grid, and overlays.</td><td>Equivalent Bloodlang APIs; not source-compatible with Rust.</td></tr>
+        <tr><th scope="row">Elements and input</th><td>Variable and uniform lists, images and SVGs, hit-tested pointer input, focus, and key actions.</td><td>Headless images use explicit sprite registration instead of GPUI's asset source API.</td></tr>
+        <tr><th scope="row">Async</th><td>Foreground jobs, background tasks, wakeups, and deterministic headless timers.</td><td>Drive timer readiness in tests and trigger redraw when needed.</td></tr>
+        <tr><th scope="row">Text</th><td>OpenType shaping, bidi layout, grapheme editing, and headless IME.</td><td>Native IME requires macOS or Wayland with text-input-v3; not X11.</td></tr>
+        <tr><th scope="row">Drops and menus</th><td>Internal drags, synthetic file drops, menu models, and synthetic menu action routing.</td><td>Not GPUI's drag callback API. Upstream does not deliver native file drops, install native menus, or display native context menus.</td></tr>
+        <tr><th scope="row">Native windows</th><td>Window routing, frame presentation, clipboard, and macOS accessibility tree updates and announcements.</td><td>No Linux accessibility export. Synthetic native tests do not validate live OS behavior.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</Base>
+
+<style>
+  .table-wrap {
+    overflow-x: auto;
+    max-width: 100%;
+  }
+</style>
