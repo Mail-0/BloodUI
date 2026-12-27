@@ -60,6 +60,21 @@ blood bench
 
 Each frame times layout, prepaint, and paint (`render_ns`) separately from `compile_frame` (`compile_ns`). `FrameStats` reports p50/p90/p95/p99/max and overruns against a `FrameBudget` such as `FrameBudget.at_hz(144)`. `BenchFrame.present` adds native present time when a `NativeWindow` is available. GPU timestamps and shader statistics are not measured because `pkg/ui` does not expose them.
 
+## GPUI parity matrix
+
+Parity here means the behavior ports to BloodUI, not that Rust source builds unchanged. The headless suite ports [GPUI example flows](https://github.com/zed-industries/gpui/tree/dae5f99965b8da7f845223060411f6ad9058de72/crates/gpui/examples) and exercises native frame and event adapters without opening a desktop surface. The matrix describes current capabilities; the benchmark comparisons below describe the versions measured.
+
+| Area | Status | Coverage and differences |
+| --- | --- | --- |
+| App, entities, and views | Parity | `App`, `Entity`, `Render`, `RenderOnce`, `AnyView`, and `Context.notify` support the same entity-backed view and update flow. |
+| Layout and styling | BloodUI equivalent | `Styled` shorthands, Flexbox, and basic Grid use a retained `LayoutTree` and per-frame `Ui` arena. |
+| Elements and virtualization | BloodUI equivalent | `Div`, `InteractiveElement`, `list()`, `UniformList`, `anchored()`, `deferred()`, `Img`, `Svg`, and `Canvas` cover composition, visible rows, overlays, and scene drawing. Headless images use explicit sprite registration instead of GPUI's asset source API. |
+| Text and IME | Partial | OpenType shaping, bidi runs, and grapheme editing are supported. `ImeState` handles headless preedit, commit, and cancel; native IME is not bridged by the pinned host. |
+| Input, focus, and drag-and-drop | Partial | `FocusHandle`, `Keymap`, and actions route input. `DragDropState` supports hit-tested internal drags and synthetic file drops; it does not mirror GPUI drag callbacks, and native OS file-drop delivery is a host gap. |
+| Async runtime | BloodUI equivalent | The foreground and background executors, `Task<T>`, `background_spawn`, `Timer`, and `WakeupHandle` support work completion and deterministic headless time. Tests drive redraw when the timer is ready. |
+| Multi-window and native host | Partial | `WindowManager` and `NativeApp` route by window ID; `compile_frame` prepares render commands, and `NativeWindow` presents frames and accesses the native clipboard. File pickers use `osascript` on macOS and `zenity` on Linux. The host supports macOS accessibility, but not Linux accessibility export, native menu installation, or native context menu display. |
+| Testing | BloodUI equivalent | `TestAppContext` and `gpui_conformance_tests.blood` cover the ported flows. Run `blood test -k "GPUI conformance"` or the full suite with `blood test`. Synthetic native handles do not verify live OS behavior. |
+
 ## GPUI comparison
 
 BloodUI's `dashboard_table` and `realistic_ui` benchmarks were compared against GPUI's `gpui_platform` benches ([zed#67868](https://github.com/zed-industries/zed/pull/67868)) built from source on the same GPU-less Linux x86_64 VM (2 vCPUs). Only CPU frame time is compared, because GPUI's GPU work runs on lavapipe there. Caching matches GPUI: the dashboard is one uncached view, and the workspace caches only its 4 top-level views (project panel, 2 editor panes, agent panel). Editor lines are one styled text run per line, as in GPUI. GPUI numbers are midpoints of its measured ranges; BloodUI numbers are medians of 3 runs of `blood bench --samples 10`.
