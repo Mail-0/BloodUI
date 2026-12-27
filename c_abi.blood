@@ -1,0 +1,578 @@
+namespace bloodui
+
+@repr(C)
+pub struct CabiStyle {
+    pub width: f32 = 0.0
+    pub height: f32 = 0.0
+    pub width_kind: u32 = 0
+    pub height_kind: u32 = 0
+    pub flags: u32 = 0
+    pub background: u32 = 0
+    pub text_color: u32 = 0
+    pub border_color: u32 = 0
+    pub gap: f32 = 0.0
+    pub padding_x: f32 = 0.0
+    pub padding_y: f32 = 0.0
+    pub margin: f32 = 0.0
+    pub border: f32 = 0.0
+    pub radius: f32 = 0.0
+    pub text_size: f32 = 0.0
+    pub grow: f32 = 0.0
+    pub shrink: f32 = 1.0
+}
+
+@repr(C) @derive(Copy)
+pub struct CabiBounds {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub width: f32 = 0.0
+    pub height: f32 = 0.0
+}
+
+@repr(C) @derive(Copy)
+pub struct CabiQuad {
+    pub bounds: CabiBounds = CabiBounds {}
+    pub background: RgbaC = RgbaC {}
+    pub order: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct RgbaC {
+    pub r: f32 = 0.0
+    pub g: f32 = 0.0
+    pub b: f32 = 0.0
+    pub a: f32 = 0.0
+}
+
+@repr(C) @derive(Copy)
+pub struct CabiEvent {
+    pub kind: u32 = 0
+    pub detail: u32 = 0
+    pub modifiers: u32 = 0
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub key_len: u64 = 0
+    pub text_len: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct CabiTextMetrics {
+    pub width: f32 = 0.0
+    pub ascent: f32 = 0.0
+    pub descent: f32 = 0.0
+    pub lines: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct CabiGlyph {
+    pub byte_index: u64 = 0
+    pub id: u32 = 0
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub advance: f32 = 0.0
+}
+
+priv struct CabiNode {
+    priv style: CabiStyle
+    priv content: str
+    priv hitbox: u64
+    priv children: Vec<u64> = []
+}
+
+@derive(Copy)
+priv struct CabiHitbox { priv id: u64, priv bounds: Bounds<Pixels> }
+priv struct CabiQueuedEvent { priv event: CabiEvent, priv key: str = "", priv text: str = "" }
+
+priv struct CabiWindow {
+    priv width: f32
+    priv height: f32
+    priv scale: f32
+    priv title: str
+    priv host: u64 = 0
+    priv building: bool = false
+    priv nodes: Vec<CabiNode> = []
+    priv layout: LayoutTree = LayoutTree.new()
+    priv bounds: Vec<Option<Bounds<Pixels>>> = []
+    priv hitboxes: Vec<CabiHitbox> = []
+    priv batches: Vec<PrimitiveBatch> = []
+    priv events: Vec<CabiQueuedEvent> = []
+    priv event_cursor: u64 = 0
+}
+
+priv struct CabiEngine {
+    priv next_window: u64 = 1
+    priv windows: Map<u64, CabiWindow> = Map.new()
+}
+
+priv fn cabi_window_read<T>(engine: u64, window: u64, move fallback: T, read: |CabiWindow| -> T from {}) -> T {
+    let .Claimed { value: (lease, state) } = move std.hot.try_box_lease(engine, std.hot.box_key<CabiEngine>()) else { return fallback }
+    defer std.hot.box_restore(move lease, move state)
+    let .Some(win) = state.windows.get_view(window) else { return fallback }
+    read(win)
+}
+
+priv fn cabi_window_write<T>(engine: u64, window: u64, move fallback: T, write: |mut CabiWindow| -> T from {}) -> T {
+    let .Claimed { value: (lease, state) } = move std.hot.try_box_lease(engine, std.hot.box_key<CabiEngine>()) else { return fallback }
+    defer std.hot.box_restore(move lease, move state)
+    let .Some(win) = state.windows.remove(window) else { return fallback }
+    let result = write(mut win)
+    let _ = state.windows.put(window, move win)
+    result
+}
+
+@export("bloodui_cabi_version")
+pub fn cabi_version() -> u32 { 2 }
+
+@export("bloodui_cabi_engine_new")
+pub fn cabi_engine_new() -> u64 { std.hot.box_new(CabiEngine {}) }
+
+priv fn cabi_close_host(host: u64) -> bool needs { ui.WindowHost } {
+    if host == 0 { return true }
+    ui.WindowHost.close(host) == 0
+}
+
+@export("bloodui_cabi_engine_free")
+pub fn cabi_engine_free(engine: u64) -> bool {
+    let .Some(state) = std.hot.try_box_into_inner<CabiEngine>(engine) else { return false }
+    provide { ui.WindowHost } {
+        let ok = true
+        for window in state.windows.values_view() {
+            if !cabi_close_host(window.host) { ok = false }
+        }
+        ok
+    }
+}
+
+priv fn cabi_extent(value: f32) -> bool { value.is_finite() && value >= 0.0 && value < 2147483648.0 }
+priv fn cabi_scale(value: f32) -> bool { value.is_finite() && value > 0.0 }
+priv fn cabi_rect(w: f32, h: f32) -> Bounds<Pixels> { Bounds.new(point(px(0.0), px(0.0)), size(px(w), px(h))) }
+
+@export("bloodui_cabi_window_new")
+pub fn cabi_window_new(engine: u64, width: f32, height: f32, scale: f32, kind: u32, title: [u8]) -> u64 {
+    if !cabi_extent(width) || !cabi_extent(height) || !cabi_scale(scale) || kind > 2 { return 0 }
+    let .Ok(name) = (try { std.bytes.to_str(title)? }) else { return 0 }
+    if name.contains("\u{0}") { return 0 }
+    provide { ui.WindowHost } {
+        let host = 0u64
+        if kind != 0 {
+            let w = std.f32.ceil(width / scale)
+            let h = std.f32.ceil(height / scale)
+            if !cabi_extent(w) || !cabi_extent(h) { return 0 }
+            let mode = ui.SurfaceMode.Standard {}
+            let name_bytes = ui.engine.shell_bytes(name)
+            host = ui.WindowHost.open(std.num.max(1.0, w).to_u64(), std.num.max(1.0, h).to_u64(), name_bytes.view_of(), mode.open_bits())
+            if host != 0 && kind == 2 { let _ = ui.WindowHost.toggle_fullscreen(host) }
+            if host == 0 { return 0 }
+        }
+        let id = std.hot.try_with_box_mut<CabiEngine, u64>(engine) { state =>
+            if state.next_window == u64.MAX { return 0 }
+            let id = state.next_window
+            state.next_window += 1
+            let _ = state.windows.put(id, CabiWindow { width, height, scale, title: name.clone(), host })
+            id
+        } ?? 0
+        if id == 0 { let _ = cabi_close_host(host) }
+        id
+    }
+}
+
+@export("bloodui_cabi_window_free")
+pub fn cabi_window_free(engine: u64, window: u64) -> bool {
+    provide { ui.WindowHost } {
+        let .Some(host) = cabi_window_read(engine, window, Option<u64>.None) { win => .Some(win.host) } else { return false }
+        if !cabi_close_host(host) { return false }
+        std.hot.try_with_box_mut<CabiEngine, bool>(engine) { state =>
+            state.windows.remove(window).is_some()
+        } ?? false
+    }
+}
+
+@export("bloodui_cabi_window_resize")
+pub fn cabi_window_resize(engine: u64, window: u64, width: f32, height: f32) -> bool {
+    if !cabi_extent(width) || !cabi_extent(height) { return false }
+    provide { ui.WindowHost } {
+        let .Some((host, scale)) = cabi_window_read(engine, window, Option<(u64, f32)>.None) { win => .Some((win.host, win.scale)) } else { return false }
+        if host != 0 {
+            let w = width / scale
+            let h = height / scale
+            if !cabi_extent(w) || !cabi_extent(h) { return false }
+            ui.WindowHost.set_logical_size(host, w.to_u32(), h.to_u32())
+        }
+        cabi_window_write(engine, window, false) { win =>
+            win.width = width
+            win.height = height
+            true
+        }
+    }
+}
+
+@export("bloodui_cabi_window_set_title")
+pub fn cabi_window_set_title(engine: u64, window: u64, title: [u8]) -> bool {
+    let .Ok(name) = (try { std.bytes.to_str(title)? }) else { return false }
+    if name.contains("\u{0}") { return false }
+    provide { ui.WindowHost } {
+        let .Some(host) = cabi_window_read(engine, window, Option<u64>.None) { win => .Some(win.host) } else { return false }
+        if host != 0 {
+            let bytes = ui.engine.shell_bytes(name)
+            if ui.WindowHost.set_title(host, bytes.view_of()) == 0 { return false }
+        }
+        cabi_window_write(engine, window, false) { win =>
+            win.title = name.clone()
+            true
+        }
+    }
+}
+
+@export("bloodui_cabi_window_set_scale_factor")
+pub fn cabi_window_set_scale_factor(engine: u64, window: u64, scale: f32) -> bool {
+    if !cabi_scale(scale) { return false }
+    cabi_window_write(engine, window, false) { win =>
+        win.scale = scale
+        true
+    }
+}
+
+@export("bloodui_cabi_window_viewport")
+pub fn cabi_window_viewport(engine: u64, window: u64, mut out: CabiBounds) -> bool {
+    cabi_window_read(engine, window, false) { win =>
+        out = CabiBounds { width: win.width, height: win.height }
+        true
+    }
+}
+
+@export("bloodui_cabi_frame_begin")
+pub fn cabi_frame_begin(engine: u64, window: u64) -> bool {
+    cabi_window_write(engine, window, false) { win =>
+        win.nodes.clear()
+        win.building = true
+        true
+    }
+}
+
+priv fn valid_cabi_style(style: CabiStyle) -> bool {
+    style.width_kind <= 2 && style.height_kind <= 2 &&
+        cabi_extent(style.width) && cabi_extent(style.height) && cabi_extent(style.gap) &&
+        cabi_extent(style.padding_x) && cabi_extent(style.padding_y) && style.margin.is_finite() &&
+        cabi_extent(style.border) && cabi_extent(style.radius) && cabi_extent(style.text_size) &&
+        cabi_extent(style.grow) && cabi_extent(style.shrink)
+}
+
+@export("bloodui_cabi_node_push")
+pub fn cabi_node_push(engine: u64, window: u64, parent: u64, style: CabiStyle, text_bytes: [u8], hitbox_id: u64) -> u64 {
+    if !valid_cabi_style(style) { return 0 }
+    let .Ok(content) = (try { std.bytes.to_str(text_bytes)? }) else { return 0 }
+    cabi_window_write(engine, window, 0u64) { win =>
+        let count = win.nodes.len()
+        if !win.building || parent > count || (parent == 0 && count > 0) { return 0 }
+        let resolved = style.clone()
+        if resolved.text_size == 0.0 {
+            resolved.text_size = if parent == 0 { 16.0 } else { win.nodes[parent - 1].style.text_size }
+        }
+        win.nodes.push(CabiNode { style: move resolved, content: content.clone(), hitbox: hitbox_id })
+        let id = count + 1
+        if parent != 0 { win.nodes[parent - 1].children.push(id) }
+        id
+    }
+}
+
+priv fn cabi_length(kind: u32, value: f32) -> Length {
+    match kind { 1 => .Px(value), 2 => .Percent(value), _ => .Auto }
+}
+
+priv fn cabi_div(style: CabiStyle, hitbox: bool) -> Div {
+    let flags = style.flags
+    let item = div().w(cabi_length(style.width_kind, style.width)).h(cabi_length(style.height_kind, style.height))
+        .gap(style.gap).px(style.padding_x).py(style.padding_y).rounded(style.radius)
+    item.style.layout.flex_grow = style.grow
+    item.style.layout.flex_shrink = style.shrink
+    if (flags & 1) != 0 { item = item.flex_col() }
+    if (flags & 2) != 0 { item = item.items_center() }
+    if (flags & 4) != 0 { item = item.justify_center() }
+    if (flags & 8) != 0 { item = item.justify_between() }
+    if (flags & 16) != 0 { item = item.overflow_hidden() }
+    if (flags & 32) != 0 { item = item.bg(rgba(style.background)) }
+    if (flags & 64) != 0 { item = item.text_color(rgba(style.text_color)) }
+    if (flags & 128) != 0 { item = item.border_color(rgba(style.border_color)) }
+    if (flags & 256) != 0 { item.style.layout.display = .None }
+    if (flags & 512) != 0 { item.style.layout.flex_basis = .Px(0.0) }
+    if style.margin != 0.0 { item = item.m(style.margin) }
+    if style.border != 0.0 { item = item.border(style.border) }
+    if hitbox { item = item.id(ElementId.new("cabi")) }
+    item
+}
+
+priv fn render_cabi_window(mut win: CabiWindow) -> bool {
+    let options = WindowOptions { bounds: .Windowed { bounds: cabi_rect(win.width, win.height) }, title: win.title.clone(), scale_factor: win.scale }
+    let .Ok(window) = (try { Window.new(WindowId { value: 0 }, options)? }) else { return false }
+    window.scene.native_text = win.host != 0
+    std.mem.swap(mut win.layout, mut window.ui.tree)
+    defer std.mem.swap(mut win.layout, mut window.ui.tree)
+    window.begin_ui()
+    let ids: Vec<UiNode> = Vec.filled(win.nodes.len(), UiNode { value: 0 })
+    let node_ids: Map<u64, u64> = Map.new()
+    let order: Vec<(u64, bool)> = if win.nodes.is_empty() { [] } else { [(0, false)] }
+    while order.try_pop() is .Some((idx, ready)) {
+        let node = win.nodes[idx]
+        if !ready {
+            order.push((idx, true))
+            let n = node.children.len()
+            while n > 0 {
+                n -= 1
+                order.push((node.children[n] - 1, false))
+            }
+            continue
+        }
+        let item = cabi_div(node.style, node.hitbox != 0)
+        if !node.content.is_empty() {
+            let label = window.ui.text_str_sized(node.content, px(node.style.text_size))
+            item = item.push(label, mut window.ui)
+        }
+        for child in node.children { item = item.push(ids[child - 1], mut window.ui) }
+        let id = item.into_ui(mut window.ui)
+        ids[idx] = id
+        if node.hitbox != 0 { let _ = node_ids.put(id.value.to_u64(), node.hitbox) }
+    }
+    let root = if ids.is_empty() { div().into_ui(mut window.ui) } else { ids[0] }
+    let result: Option<PaintFrame> = try { window.finish_ui(root)? }
+    let .Some(frame) = result else { return false }
+    win.bounds.clear()
+    for id in ids { win.bounds.push(window.ui.tree.bounds(LayoutId { value: id.value.to_u64() })) }
+    win.hitboxes.clear()
+    for hitbox in frame.hitboxes {
+        if hitbox.layout_id is .Some(layout) && node_ids.lookup(layout.value) is .Some(id) {
+            win.hitboxes.push(CabiHitbox { id, bounds: hitbox.bounds })
+        }
+    }
+    win.batches = move frame.batches
+    true
+}
+
+@export("bloodui_cabi_frame_end")
+pub fn cabi_frame_end(engine: u64, window: u64) -> bool {
+    cabi_window_write(engine, window, false) { win =>
+        if !win.building { return false }
+        win.building = false
+        render_cabi_window(mut win)
+    }
+}
+
+@export("bloodui_cabi_present")
+pub fn cabi_present(engine: u64, window: u64) -> bool {
+    provide { ui.WindowHost } {
+        let .Some(host) = cabi_window_read(engine, window, Option<u64>.None) { win => .Some(win.host) } else { return false }
+        if host == 0 { return true }
+        let frame = cabi_window_read(engine, window, NativeFrame {}) { win => compile_frame(win.batches, win.scale) }
+        ui.WindowHost.present_frame(host, frame.quads.view_of(), frame.tris.view_of(), frame.icons.view_of(),
+            frame.runs.view_of(), frame.text_bytes.view_of(), frame.strokes.view_of(), frame.images.view_of(), frame.clips.view_of(), 0, 0) != 0
+    }
+}
+
+priv fn cabi_bounds(bounds: Bounds<Pixels>) -> CabiBounds {
+    let p = bounds.origin()
+    let s = bounds.size()
+    CabiBounds { x: p.x.value, y: p.y.value, width: s.width.value, height: s.height.value }
+}
+
+@export("bloodui_cabi_node_bounds")
+pub fn cabi_node_bounds(engine: u64, window: u64, node: u64, mut out: CabiBounds) -> bool {
+    cabi_window_read(engine, window, false) { win =>
+        if node == 0 || node > win.bounds.len() { return false }
+        let .Some(bounds) = win.bounds[node - 1] else { return false }
+        out = cabi_bounds(bounds)
+        true
+    }
+}
+
+@export("bloodui_cabi_scene_batch_count")
+pub fn cabi_scene_batch_count(engine: u64, window: u64) -> u64 {
+    cabi_window_read(engine, window, 0u64) { win => win.batches.len() }
+}
+
+@export("bloodui_cabi_scene_quad_count")
+pub fn cabi_scene_quad_count(engine: u64, window: u64) -> u64 {
+    cabi_window_read(engine, window, 0u64) { win =>
+        let count = 0u64
+        for batch in win.batches { if batch is .Quads(quads) { count += quads.len() } }
+        count
+    }
+}
+
+@export("bloodui_cabi_scene_quad_at")
+pub fn cabi_scene_quad_at(engine: u64, window: u64, index: u64, mut out: CabiQuad) -> bool {
+    cabi_window_read(engine, window, false) { win =>
+        let i = index
+        for batch in win.batches {
+            if batch is .Quads(quads) {
+                if i < quads.len() {
+                    let q = quads[i]
+                    let c = q.background ?? rgba(0)
+                    out = CabiQuad { bounds: cabi_bounds(q.bounds), background: RgbaC { r: c.r, g: c.g, b: c.b, a: c.a }, order: q.order }
+                    return true
+                }
+                i -= quads.len()
+            }
+        }
+        false
+    }
+}
+
+@export("bloodui_cabi_hit_test")
+pub fn cabi_hit_test(engine: u64, window: u64, x: f32, y: f32) -> u64 {
+    cabi_window_read(engine, window, 0u64) { win =>
+        let i = win.hitboxes.len()
+        while i > 0 {
+            i -= 1
+            let h = win.hitboxes[i]
+            if h.bounds.contains(point(px(x), px(y))) { return h.id }
+        }
+        0
+    }
+}
+
+@export("bloodui_cabi_hit_test_all")
+pub fn cabi_hit_test_all(engine: u64, window: u64, x: f32, y: f32, mut out: [u64]) -> u64 {
+    cabi_window_read(engine, window, 0u64) { win =>
+        let i = win.hitboxes.len()
+        let count = 0u64
+        while i > 0 {
+            i -= 1
+            let h = win.hitboxes[i]
+            if h.bounds.contains(point(px(x), px(y))) {
+                if count < out.len() { out[count] = h.id }
+                count += 1
+            }
+        }
+        count
+    }
+}
+
+@export("bloodui_cabi_push_mouse_event")
+pub fn cabi_push_mouse_event(engine: u64, window: u64, event: CabiEvent) -> bool {
+    if event.kind < 1 || event.kind > 3 || !event.x.is_finite() || !event.y.is_finite() || event.detail > 3 || event.key_len != 0 || event.text_len != 0 { return false }
+    cabi_window_write(engine, window, false) { win =>
+        win.events.push(CabiQueuedEvent { event, key: "" })
+        true
+    }
+}
+
+@export("bloodui_cabi_push_key_event")
+pub fn cabi_push_key_event(engine: u64, window: u64, kind: u32, modifiers: u32, detail: u32, key_bytes: [u8], text_bytes: [u8]) -> bool {
+    if kind < 4 || kind > 5 || key_bytes.is_empty() { return false }
+    let .Ok(key) = (try { std.bytes.to_str(key_bytes)? }) else { return false }
+    let .Ok(typed) = (try { std.bytes.to_str(text_bytes)? }) else { return false }
+    let text = if kind == 4 { typed } else { "" }
+    cabi_window_write(engine, window, false) { win =>
+        win.events.push(CabiQueuedEvent { event: CabiEvent { kind, modifiers, detail, key_len: key.len(), text_len: text.len() }, key: key.clone(), text: text.clone() })
+        true
+    }
+}
+
+priv fn cabi_modifiers(mods: Modifiers) -> u32 {
+    (if mods.control { 1u32 } else { 0 }) | (if mods.alt { 2u32 } else { 0 }) |
+    (if mods.shift { 4u32 } else { 0 }) | (if mods.platform { 8u32 } else { 0 }) |
+    (if mods.function { 16u32 } else { 0 })
+}
+
+priv fn cabi_native_mouse(kind: u32, detail: u32, position: Point<Pixels>, mods: Modifiers) -> CabiQueuedEvent {
+    CabiQueuedEvent { event: CabiEvent { kind, detail, modifiers: cabi_modifiers(mods), x: position.x.value, y: position.y.value }, key: "" }
+}
+
+priv fn cabi_mouse_button(button: MouseButton) -> u32 {
+    match button { .Left => 1, .Right => 2, .Middle => 3 }
+}
+
+priv fn cabi_native_key(kind: u32, detail: u32, stroke: Keystroke) -> CabiQueuedEvent {
+    let text = if kind == 4 && stroke.key_char is .Some(value) { value.clone() } else { "" }
+    CabiQueuedEvent { event: CabiEvent { kind, detail, modifiers: cabi_modifiers(stroke.modifiers), key_len: stroke.key.len(), text_len: text.len() }, key: stroke.key.clone(), text }
+}
+
+priv fn cabi_poll_native(host: u64, scale: f32, wait_ms: u64) -> Vec<CabiQueuedEvent> needs { ui.WindowHost } {
+    let raw: [ui.engine.HostEvent; 64] = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
+    let count = ui.WindowHost.poll(host, wait_ms, mut raw)
+    let events: Vec<CabiQueuedEvent> = []
+    for i in 0..std.num.min(count, raw.len()) {
+        let .Some(event) = translate_host_event(raw[i], scale) else { continue }
+        match move event {
+            .Mouse(.Down(down)) => events.push(cabi_native_mouse(1, cabi_mouse_button(down.button), down.position, down.modifiers)),
+            .Mouse(.Up(up)) => events.push(cabi_native_mouse(2, cabi_mouse_button(up.button), up.position, up.modifiers)),
+            .Mouse(.Move(movement)) => events.push(cabi_native_mouse(3, 0, movement.position, movement.modifiers)),
+            .KeyDown(down) => events.push(cabi_native_key(4, if down.is_held { 1 } else { 0 }, down.keystroke)),
+            .KeyUp(up) => events.push(cabi_native_key(5, 0, up.keystroke)),
+            .Resize(extent) => events.push(CabiQueuedEvent { event: CabiEvent { kind: 6, x: extent.width.value, y: extent.height.value }, key: "" }),
+            .Close => events.push(CabiQueuedEvent { event: CabiEvent { kind: 7 }, key: "" }),
+            _ => {}
+        }
+    }
+    events
+}
+
+@export("bloodui_cabi_poll_event")
+pub fn cabi_poll_event(engine: u64, window: u64, wait_ms: u64, mut out: CabiEvent, mut key: [u8]) -> u32 {
+    let source = cabi_window_read(engine, window, Option<(u64, f32)>.None) { win =>
+        if win.host != 0 && win.event_cursor == win.events.len() { .Some((win.host, win.scale)) } else { .None }
+    }
+    let events: Vec<CabiQueuedEvent> = if source is .Some((host, scale)) {
+        provide { ui.WindowHost } { cabi_poll_native(host, scale, wait_ms) }
+    } else { [] }
+    cabi_window_write(engine, window, 0u32) { win =>
+        if win.event_cursor == win.events.len() {
+            win.events.clear()
+            win.event_cursor = 0
+            for next in events {
+                if next.event.kind == 6 {
+                    win.width = next.event.x
+                    win.height = next.event.y
+                }
+                win.events.push(next.clone())
+            }
+        }
+        if win.events.is_empty() { return 0 }
+        let next = win.events[win.event_cursor]
+        out = next.event
+        if key.len() < out.key_len + out.text_len { return 2 }
+        for i in 0..out.key_len { key[i] = next.key.byte(i) }
+        for i in 0..out.text_len { key[out.key_len + i] = next.text.byte(i) }
+        win.event_cursor += 1
+        1
+    }
+}
+
+@export("bloodui_cabi_measure_text")
+pub fn cabi_measure_text(engine: u64, window: u64, text_bytes: [u8], font_size: f32, wrap_width: f32, mut out: CabiTextMetrics) -> bool {
+    if !cabi_extent(font_size) || font_size == 0.0 || !cabi_extent(wrap_width) { return false }
+    let .Ok(content) = (try { std.bytes.to_str(text_bytes)? }) else { return false }
+    cabi_window_read(engine, window, false) { _ =>
+        let system = TextSystem.new()
+        if wrap_width > 0.0 {
+            let wrapped = system.wrap_line(content, px(font_size), [], px(wrap_width))
+            out = CabiTextMetrics { width: wrapped.line.width.value, ascent: wrapped.line.ascent.value, descent: wrapped.line.descent.value, lines: wrapped.line_count() }
+        } else {
+            let line = system.shape_line(content, px(font_size), [])
+            out = CabiTextMetrics { width: line.width.value, ascent: line.ascent.value, descent: line.descent.value, lines: 1 }
+        }
+        true
+    }
+}
+
+@export("bloodui_cabi_shape_text")
+pub fn cabi_shape_text(engine: u64, window: u64, text_bytes: [u8], font_size: f32, mut glyphs: [CabiGlyph]) -> u64 {
+    if !cabi_extent(font_size) || font_size == 0.0 { return 0 }
+    let .Ok(content) = (try { std.bytes.to_str(text_bytes)? }) else { return 0 }
+    cabi_window_read(engine, window, 0u64) { _ =>
+        let system = TextSystem.new()
+        let line = system.shape_line(content, px(font_size), [])
+        let count = 0u64
+        for run in line.runs {
+            for glyph in run.glyphs {
+                if count < glyphs.len() {
+                    glyphs[count] = CabiGlyph {
+                        byte_index: glyph.index, id: glyph.id.value,
+                        x: glyph.position.x.value, y: glyph.position.y.value, advance: glyph.advance.value,
+                    }
+                }
+                count += 1
+            }
+        }
+        count
+    }
+}

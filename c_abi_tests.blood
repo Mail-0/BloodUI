@@ -1,0 +1,106 @@
+namespace bloodui
+
+test "C ABI frames use BloodUI geometry, clipped hitboxes, and scene batches" {
+    assert cabi_version() == 2
+    let engine = cabi_engine_new()
+    defer { assert cabi_engine_free(engine) }
+    let window = cabi_window_new(engine, 120.0, 80.0, 1.0, 0, [66, 85, 73])
+    assert window != 0
+    assert cabi_window_resize(engine, window, 160.0, 100.0)
+    assert cabi_window_set_title(engine, window, [84])
+    assert cabi_window_set_scale_factor(engine, window, 2.0)
+    let viewport = CabiBounds {}
+    assert cabi_window_viewport(engine, window, mut viewport)
+    assert viewport.width == 160.0 && viewport.height == 100.0
+    assert cabi_frame_begin(engine, window)
+    let root = cabi_node_push(engine, window, 0, CabiStyle { flags: 33, background: 0x102030FF, padding_x: 4.0, padding_y: 8.0 }, [], 11)
+    assert root == 1
+    let child = cabi_node_push(engine, window, root, CabiStyle { flags: 32, background: 0xFF0000FF, width: 20.0, height: 10.0, width_kind: 1, height_kind: 1 }, [], 22)
+    assert child == 2 && cabi_frame_end(engine, window)
+    let rect = CabiBounds {}
+    assert cabi_node_bounds(engine, window, child, mut rect)
+    assert rect.x == 4.0 && rect.y == 8.0 && rect.width == 20.0 && rect.height == 10.0
+    assert cabi_hit_test(engine, window, 5.0, 9.0) == 22
+    assert cabi_hit_test(engine, window, 100.0, 50.0) == 11
+    assert cabi_hit_test(engine, window, -1.0, 9.0) == 0
+    let hits: [u64; 1] = [0]
+    assert cabi_hit_test_all(engine, window, 5.0, 9.0, mut hits) == 2 && hits[0] == 22
+    let quad = CabiQuad {}
+    assert cabi_scene_batch_count(engine, window) > 0
+    assert cabi_scene_quad_count(engine, window) == 2
+    assert cabi_scene_quad_at(engine, window, 1, mut quad)
+    assert quad.background.r == 1.0 && quad.bounds.width == 20.0
+    assert !cabi_scene_quad_at(engine, window, 2, mut quad)
+    assert cabi_present(engine, window)
+    assert cabi_frame_begin(engine, window) && cabi_frame_end(engine, window)
+    assert cabi_scene_batch_count(engine, window) == 0
+    assert cabi_hit_test(engine, window, 5.0, 9.0) == 0
+    assert !cabi_node_bounds(engine, window, child, mut rect)
+}
+
+test "C ABI queues input without consuming keys on short reads and shapes UTF-8" {
+    let engine = cabi_engine_new()
+    defer { assert cabi_engine_free(engine) }
+    let window = cabi_window_new(engine, 160.0, 100.0, 1.0, 0, [])
+    let event = CabiEvent {}
+    let key: [u8; 2] = [0, 0]
+    assert cabi_poll_event(engine, window, 0, mut event, mut key) == 0
+    assert cabi_push_mouse_event(engine, window, CabiEvent { kind: 1, x: 5.0, y: 6.0, detail: 1 })
+    assert cabi_push_key_event(engine, window, 4, 2, 1, [195, 169], [])
+    assert cabi_poll_event(engine, window, 0, mut event, mut key) == 1
+    assert event.kind == 1 && event.x == 5.0
+    let short: [u8; 1] = [0]
+    assert cabi_poll_event(engine, window, 0, mut event, mut short) == 2
+    assert event.key_len == 2 && short[0] == 0
+    assert cabi_poll_event(engine, window, 0, mut event, mut key) == 1
+    assert event.kind == 4 && event.modifiers == 2 && key[0] == 195 && key[1] == 169
+    assert cabi_poll_event(engine, window, 0, mut event, mut key) == 0
+    assert cabi_push_key_event(engine, window, 4, 2, 0, [97], [195, 137])
+    assert cabi_poll_event(engine, window, 0, mut event, mut key) == 2
+    assert event.key_len == 1 && event.text_len == 2
+    let printable: [u8; 3] = [0, 0, 0]
+    assert cabi_poll_event(engine, window, 0, mut event, mut printable) == 1
+    assert printable == [97u8, 195u8, 137u8]
+    assert cabi_poll_event(engine, window, 0, mut event, mut key) == 0
+    let released = cabi_native_key(5, 0, Keystroke { key: "a", key_char: .Some("A") })
+    assert released.event.key_len == 1 && released.event.text_len == 0 && released.text.is_empty()
+    assert cabi_push_key_event(engine, window, 5, 2, 0, [97], [65])
+    assert cabi_poll_event(engine, window, 0, mut event, mut short) == 1
+    assert event.kind == 5 && event.key_len == 1 && event.text_len == 0 && short[0] == 97
+    let metrics = CabiTextMetrics {}
+    assert cabi_measure_text(engine, window, [195, 169], 16.0, 0.0, mut metrics)
+    assert metrics.width > 0.0 && metrics.lines == 1
+    assert cabi_measure_text(engine, window, [97, 32, 97, 32, 97], 16.0, 10.0, mut metrics)
+    assert metrics.lines > 1
+    assert cabi_measure_text(engine, window, [], 16.0, 0.0, mut metrics)
+    assert metrics.width == 0.0
+    let glyphs: [CabiGlyph; 1] = [CabiGlyph {}]
+    assert cabi_shape_text(engine, window, [195, 169, 97], 16.0, mut glyphs) == 2
+    assert glyphs[0].byte_index == 0 && glyphs[0].advance > 0.0
+    assert cabi_shape_text(engine, window, [], 16.0, mut glyphs) == 0
+    assert cabi_shape_text(engine, window, [255], 16.0, mut glyphs) == 0
+}
+
+test "C ABI rejects invalid arguments and closed windows" {
+    let engine = cabi_engine_new()
+    assert cabi_window_new(engine, -1.0, 20.0, 1.0, 0, []) == 0
+    assert cabi_window_new(engine, 20.0, 20.0, 0.0, 0, []) == 0
+    assert cabi_window_new(engine, 20.0, 20.0, 1.0, 0, [255]) == 0
+    let window = cabi_window_new(engine, 20.0, 20.0, 1.0, 0, [])
+    assert !cabi_frame_end(engine, window)
+    assert cabi_node_push(engine, window, 0, CabiStyle {}, [], 0) == 0
+    assert cabi_frame_begin(engine, window)
+    assert cabi_node_push(engine, window, 100, CabiStyle {}, [], 0) == 0
+    assert cabi_node_push(engine, window, 0, CabiStyle { width_kind: 99 }, [], 0) == 0
+    assert cabi_node_push(engine, window, 0, CabiStyle {}, [255], 0) == 0
+    assert !cabi_push_mouse_event(engine, window, CabiEvent { kind: 4 })
+    assert !cabi_push_key_event(engine, window, 4, 0, 0, [255], [])
+    assert !cabi_push_key_event(engine, window, 4, 0, 0, [97], [255])
+    let metrics = CabiTextMetrics {}
+    assert !cabi_measure_text(engine, window, [], 0.0, 0.0, mut metrics)
+    assert cabi_window_free(engine, window)
+    assert !cabi_window_free(engine, window)
+    assert !cabi_frame_begin(engine, window)
+    assert cabi_engine_free(engine)
+    assert !cabi_engine_free(engine)
+}

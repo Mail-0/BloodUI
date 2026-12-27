@@ -71,6 +71,13 @@ test "native event translation maps pointer, wheel and resize from sixteenths of
     let .Some(.Mouse(.Down(down))) = translate_host_event(native_test_event(ui.engine.EV_DOWN, 2, 32, 64), 2.0) else { assert false; return }
     assert down.position == point(px(4.0), px(8.0)) && down.button == .Left && down.modifiers.shift
     let .Some(.Mouse(.Up(up))) = translate_host_event(native_test_event(ui.engine.EV_UP, 0, 16, 48), 1.0) else { assert false; return }
+    for (bits, button) in [(0u32, MouseButton.Left), (1u32, MouseButton.Right), (2u32, MouseButton.Middle)] {
+        let mods = (bits << ui.engine.BUTTON_SHIFT) | 2u32
+        let .Some(.Mouse(.Down(press))) = translate_host_event(native_test_event(ui.engine.EV_DOWN, mods, 32, 64), 1.0) else { assert false; return }
+        let .Some(.Mouse(.Up(release))) = translate_host_event(native_test_event(ui.engine.EV_UP, mods, 32, 64), 1.0) else { assert false; return }
+        assert press.button == button && release.button == button
+        assert press.modifiers.shift && release.modifiers.shift
+    }
     assert up.position == point(px(1.0), px(3.0)) && up.button == .Left
     let .Some(.Mouse(.Move(movement))) = translate_host_event(native_test_event(ui.engine.EV_MOVE, 0, -16, 48), 1.0) else { assert false; return }
     assert movement.position == point(px(-1.0), px(3.0)) && movement.pressed_button.is_none()
@@ -88,11 +95,49 @@ test "native event translation maps keyboard, focus and close and ignores unsupp
     assert typed.keystroke.key_char == .Some("é") && typed.keystroke.modifiers.alt
     let .Some(.KeyUp(up)) = translate_host_event(native_test_event(ui.engine.EV_KEY_UP, 1, 63234, 0), 1.0) else { assert false; return }
     assert up.keystroke.key == "left" && up.keystroke.modifiers.platform
+    let .Some(.KeyUp(released)) = translate_host_event(native_test_event(ui.engine.EV_KEY_UP, 2, 65, 0), 1.0) else { assert false; return }
+    assert released.keystroke.key == "a" && released.keystroke.key_char.is_none() && released.keystroke.modifiers.shift
     assert translate_host_event(native_test_event(ui.engine.EV_FOCUS, 0, 0, 0), 1.0) is .Some(.Focus(true))
     assert translate_host_event(native_test_event(ui.engine.EV_BLUR, 0, 0, 0), 1.0) is .Some(.Focus(false))
     assert translate_host_event(native_test_event(ui.engine.EV_QUIT, 0, 0, 0), 1.0) is .Some(.Close)
     assert translate_host_event(native_test_event(ui.engine.EV_TICK, 0, 0, 0), 1.0).is_none()
     assert translate_host_event(native_test_event(ui.engine.EV_KEY, 0, 0xD800, 0), 1.0).is_none()
+}
+
+test "native drag movement follows the most recently pressed button until release or blur" {
+    provide { ui.WindowHost } {
+        let bounds = native_test_bounds(0.0, 0.0, 40.0, 32.0)
+        let window = Window.new(WindowId { value: 0 }, WindowOptions { bounds: .Windowed { bounds }, title: "Drag" })?
+        let native = NativeWindow { handle: 0, wakeup: WakeupHandle.headless(), window, pointer: point(px(0.0), px(0.0)) }
+        defer {
+            if move native.close() is .Err(open_window) {
+                let NativeWindow { wakeup, .. } = move open_window
+                wakeup.close()
+                assert false
+            }
+        }
+        let right = 1u32 << ui.engine.BUTTON_SHIFT
+        let middle = 2u32 << ui.engine.BUTTON_SHIFT
+        let motion = native_test_event(ui.engine.EV_MOVE, 0, 16, 32)
+        let events = dispatch_native_events(mut native, [
+            motion,
+            native_test_event(ui.engine.EV_DOWN, right, 0, 0),
+            motion,
+            native_test_event(ui.engine.EV_DOWN, middle, 0, 0),
+            motion,
+        ])
+        assert events[0] is .Mouse(.Move(movement)) && movement.pressed_button.is_none()
+        assert events[2] is .Mouse(.Move(movement)) && movement.pressed_button == .Some(.Right)
+        assert events[4] is .Mouse(.Move(movement)) && movement.pressed_button == .Some(.Middle)
+        let releases = dispatch_native_events(mut native, [
+            native_test_event(ui.engine.EV_UP, middle, 0, 0),
+            motion,
+            native_test_event(ui.engine.EV_BLUR, 0, 0, 0),
+            motion,
+        ])
+        assert releases[1] is .Mouse(.Move(movement)) && movement.pressed_button == .Some(.Right)
+        assert releases[3] is .Mouse(.Move(movement)) && movement.pressed_button.is_none()
+    }
 }
 
 test "native IME translation retains UTF-8 payloads and normalizes snapshot offsets" {
