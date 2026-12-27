@@ -1,0 +1,269 @@
+namespace bloodui.cli
+
+@derive(Show)
+pub struct CliError { pub message: str }
+
+pub fn canonical_registry() -> str { "https://blood-ui.com/r/{name}.json" }
+pub fn canonical_prefix() -> str { "https://blood-ui.com/r/" }
+pub fn source_namespace() -> str { "bloodui.kit" }
+pub fn config_file() -> str { "blood-ui.json" }
+
+@derive(std.Json)
+pub struct Config {
+    pub registry: str = "https://blood-ui.com/r/{name}.json"
+    pub dir: str = "ui"
+    pub r#namespace: str = "ui"
+}
+
+pub struct RegistryFile {
+    pub path: str
+    pub target: str
+    pub content: str
+}
+
+pub struct RegistryItem {
+    pub name: str
+    pub description: str = ""
+    pub dependencies: Vec<str> = []
+    pub files: Vec<RegistryFile> = []
+}
+
+pub struct IndexEntry {
+    pub name: str
+    pub description: str
+}
+
+pub struct PlannedFile {
+    pub item: str
+    pub path: str
+    pub content: str
+}
+
+@derive(Copy, Eq, Show)
+pub enum WriteOutcome { Created, Overwritten, Unchanged, Skipped }
+
+pub fn is_remote(address: str) -> bool {
+    address.starts_with("http://") || address.starts_with("https://")
+}
+
+priv fn registry_name(item: str) -> str {
+    if item.starts_with("@blood-ui/") { "${item[10..item.len()]}" } else { item.clone() }
+}
+
+pub fn item_address(config: Config, item: str) -> str {
+    let prefix = canonical_prefix()
+    if item.starts_with(prefix) && item.ends_with(".json") && config.registry != canonical_registry() {
+        let name = "${item[prefix.len()..item.len() - 5]}"
+        return config.registry.replace("{name}", name)
+    }
+    if is_remote(item) || item.ends_with(".json") { return item.clone() }
+    config.registry.replace("{name}", registry_name(item))
+}
+
+pub fn base_name(path: str) -> str {
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < path.len() {
+        if path.byte(i) == 0x2F { start = i + 1 }
+        i += 1
+    }
+    "${path[start..path.len()]}"
+}
+
+pub fn is_contained(target: str) -> bool {
+    !(target.is_empty() || target.starts_with("/") || target.contains("\\") || target == ".." || target.starts_with("../") || target.contains("/../") || target.ends_with("/.."))
+}
+
+pub fn install_target(config: Config, target: str) -> str {
+    if target.starts_with("ui/") { return std.path.join(config.dir, "${target[3..target.len()]}") }
+    target.clone()
+}
+
+pub fn rewrite_namespace(content: str, target_ns: str) -> str {
+    let source = source_namespace()
+    let qualified = content.replace("${source}.", "${target_ns}.")
+    let out = ""
+    let first = true
+    for line in qualified.split("\n") {
+        if !first { out.push("\n") }
+        first = false
+        if line == "namespace ${source}" {
+            out.push("namespace ${target_ns}")
+        } else if line == "namespace ${source};" {
+            out.push("namespace ${target_ns};")
+        } else {
+            out.push(line)
+        }
+    }
+    out
+}
+
+pub fn package_name(manifest: str) -> str { manifest_field(manifest, "name") }
+
+pub fn default_dir(manifest: str) -> str {
+    let src = manifest_field(manifest, "src")
+    if src.is_empty() || src == "." { "ui" } else { "${src}/ui" }
+}
+
+pub fn manifest_field(manifest: str, field: str) -> str {
+    let marker = "${field}: \""
+    let found = try manifest.find(marker)
+    let .Ok(start) = found else { return "" }
+    let from = start + marker.len()
+    let ended = try manifest.find_from("\"", from)
+    let .Ok(stop) = ended else { return "" }
+    "${manifest[from..stop]}"
+}
+
+pub fn default_namespace(package: str) -> str {
+    if package.is_empty() || package.contains("-") { return "ui" }
+    "${package}.ui"
+}
+
+priv fn decode_json(text: str, what: str) -> std.json.Value fails { CliError } {
+    let parsed = try std.json.decode_value_bytes(std.bytes.of_str(text), 64)
+    let .Ok(value) = move parsed else { fail CliError { message: "${what} is not valid JSON" } }
+    value
+}
+
+priv fn opt_str_at(v: std.json.Value, key: str) -> Option<str> {
+    let .Some(field) = v.get_view(key) else { return .None }
+    field.as_str()
+}
+
+priv fn str_at(v: std.json.Value, key: str) -> str {
+    let .Some(field) = v.get_view(key) else { return "" }
+    field.as_str() ?? ""
+}
+
+pub fn RegistryItem.parse(text: str, address: str) -> RegistryItem fails { CliError } {
+    let v = decode_json(text, address)?
+    let name = str_at(v, "name")
+    if name.is_empty() { fail CliError { message: "${address} is not a registry item (no name)" } }
+    let item = RegistryItem { name, description: str_at(v, "description") }
+    if v.get_view("registryDependencies") is .Some(deps) {
+        let i: u64 = 0
+        while i < deps.len() {
+            if deps.at_view(i) is .Some(dep) {
+                if dep.as_str() is .Some(s) { item.dependencies.push(s) }
+            }
+            i += 1
+        }
+    }
+    if v.get_view("files") is .Some(files) {
+        let i: u64 = 0
+        while i < files.len() {
+            if files.at_view(i) is .Some(file) {
+                let path = str_at(file, "path")
+                let target = str_at(file, "target")
+                let resolved = if target.is_empty() { "ui/${base_name(path)}" } else { target }
+                if !is_contained(resolved) { fail CliError { message: "${address} wants to write outside the project: ${resolved}" } }
+                let .Some(content) = opt_str_at(file, "content") else { fail CliError { message: "${address} has a file without content: ${path}" } }
+                item.files.push(RegistryFile { path, target: resolved, content })
+            }
+            i += 1
+        }
+    }
+    if item.files.is_empty() { fail CliError { message: "${address} has no files" } }
+    item
+}
+
+pub fn parse_index(text: str, address: str) -> Vec<IndexEntry> fails { CliError } {
+    let v = decode_json(text, address)?
+    let entries: Vec<IndexEntry> = []
+    let .Some(items) = v.get_view("items") else { fail CliError { message: "${address} is not a registry index (no items)" } }
+    let i: u64 = 0
+    while i < items.len() {
+        if items.at_view(i) is .Some(item) {
+            entries.push(IndexEntry { name: str_at(item, "name"), description: str_at(item, "description") })
+        }
+        i += 1
+    }
+    entries
+}
+
+pub fn is_loopback(address: str) -> bool {
+    let hosts: Vec<str> = ["http://localhost:", "http://localhost/", "http://127.0.0.1:", "http://127.0.0.1/"]
+    for host in hosts { if address.starts_with(host) { return true } }
+    false
+}
+
+pub fn fetch_text(address: str) -> str needs { std.sys.Fs, std.sys.Process } fails { CliError } {
+    if is_remote(address) {
+        if address.starts_with("http://") && !is_loopback(address) { fail CliError { message: "refusing plain http registry ${address}; use https" } }
+        let cmd = std.sys.command("curl")
+        let args: Vec<str> = ["-fsSL", "--proto-redir", "=https", "--max-time", "30", address.clone()]
+        for a in args { std.sys.arg(mut cmd, a) }
+        let ran = try { std.sys.Process.run(cmd)? } catch {
+            std.sys.Nonzero { output } => { fail CliError { message: "could not fetch ${address}: ${output.stderr.trim()}" } }
+            _ => { fail CliError { message: "could not run curl to fetch ${address}" } }
+        }
+        return ran.stdout
+    }
+    let read: Option<str> = try std.sys.Fs.read_text(address)
+    let .Some(text) = move read else { fail CliError { message: "could not read ${address}" } }
+    text
+}
+
+priv fn resolve_into(config: Config, item: str, mut seen: Set<str>, mut ordered: Vec<RegistryItem>) needs { std.sys.Fs, std.sys.Process } fails { CliError } {
+    let address = item_address(config, item)
+    if !seen.insert(address.clone()) { return }
+    let parsed = RegistryItem.parse(fetch_text(address)?, address)?
+    for dep in parsed.dependencies { resolve_into(config, dep, mut seen, mut ordered)? }
+    ordered.push(move parsed)
+}
+
+pub fn resolve(config: Config, requested: Vec<str>) -> Vec<RegistryItem> needs { std.sys.Fs, std.sys.Process } fails { CliError } {
+    let seen: Set<str> = Set.new()
+    let ordered: Vec<RegistryItem> = []
+    for item in requested { resolve_into(config, item, mut seen, mut ordered)? }
+    ordered
+}
+
+pub fn plan_files(config: Config, cwd: str, items: Vec<RegistryItem>) -> Vec<PlannedFile> {
+    let planned: Vec<PlannedFile> = []
+    for item in items {
+        for file in item.files {
+            planned.push(PlannedFile {
+                item: item.name.clone()
+                path: std.path.join(cwd, install_target(config, file.target))
+                content: rewrite_namespace(file.content, config.r#namespace)
+            })
+        }
+    }
+    planned
+}
+
+pub fn write_planned(file: PlannedFile, overwrite: bool) -> WriteOutcome needs { std.sys.Fs } fails { CliError } {
+    let exists = std.sys.Fs.exists(file.path) ?? false
+    if exists {
+        let current = std.sys.Fs.read_text(file.path) ?? ""
+        if current == file.content { return .Unchanged }
+        if !overwrite { return .Skipped }
+    }
+    let parent = std.path.parent(file.path) ?? ""
+    if !parent.is_empty() {
+        let made = try std.sys.Fs.make_dir_all(parent)
+        if made.is_err() { fail CliError { message: "could not create ${parent}" } }
+    }
+    let wrote = try std.sys.write_text(file.path, file.content)
+    if wrote.is_err() { fail CliError { message: "could not write ${file.path}" } }
+    if exists { .Overwritten } else { .Created }
+}
+
+pub fn Config.load(cwd: str) -> Option<Config> needs { std.sys.Fs } fails { CliError } {
+    let path = std.path.join(cwd, config_file())
+    if !(std.sys.Fs.exists(path) ?? false) { return .None }
+    let read: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(text) = move read else { fail CliError { message: "could not read ${path}" } }
+    let decoded = try std.json.decode<Config>(text)
+    let .Ok(config) = move decoded else { fail CliError { message: "${path} is not a valid blood-ui.json" } }
+    .Some(config)
+}
+
+pub fn Config.save(config: Config, cwd: str) needs { std.sys.Fs } fails { CliError } {
+    let path = std.path.join(cwd, config_file())
+    let pretty = std.json.format_pretty(std.json.encode(config)) ?? std.json.encode(config)
+    let wrote = try std.sys.write_text(path, "${pretty}\n")
+    if wrote.is_err() { fail CliError { message: "could not write ${path}" } }
+}

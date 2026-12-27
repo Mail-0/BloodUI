@@ -7,4 +7,8 @@ Package {
         Dep { name: "svg", source: .Blood },
         Dep { name: "xml", source: .Blood },
     ]
+    batches: [
+        Batch { name: "bloodui", include: ["*.blood"], exclude: ["*_tests.blood", "benches.blood", "registry", "cli"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["*_tests.blood", "benches.blood", "registry"] }
+    ]
 }

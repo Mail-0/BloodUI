@@ -1,0 +1,210 @@
+namespace bloodui.cli
+
+pub fn version() -> str { "0.1.0" }
+
+pub struct Args {
+    pub command: str = ""
+    pub items: Vec<str> = []
+    pub cwd: str = "."
+    pub registry: str = ""
+    pub dir: str = ""
+    pub r#namespace: str = ""
+    pub overwrite: bool = false
+    pub dry_run: bool = false
+    pub force: bool = false
+    pub help: bool = false
+    pub error: str = ""
+}
+
+pub fn Args.parse(argv: Vec<str>) -> Args {
+    let args = Args {}
+    let i: u64 = 0
+    while i < argv.len() {
+        let a = argv[i].clone()
+        i += 1
+        if a == "-h" || a == "--help" {
+            args.help = true
+        } else if a == "-v" || a == "--version" {
+            args.command = "version"
+        } else if a == "-o" || a == "--overwrite" {
+            args.overwrite = true
+        } else if a == "--dry-run" {
+            args.dry_run = true
+        } else if a == "-f" || a == "--force" {
+            args.force = true
+        } else if a == "--cwd" || a == "--registry" || a == "--dir" || a == "--namespace" {
+            if i >= argv.len() || argv[i].starts_with("-") {
+                args.error = "${a} needs a value"
+                return args
+            }
+            let value = argv[i].clone()
+            i += 1
+            if a == "--cwd" { args.cwd = value } else if a == "--registry" { args.registry = value } else if a == "--dir" { args.dir = value } else { args.r#namespace = value }
+        } else if a.starts_with("-") {
+            args.error = "unknown option ${a}"
+            return args
+        } else if args.command.is_empty() {
+            args.command = a
+        } else {
+            args.items.push(a)
+        }
+    }
+    args
+}
+
+pub fn usage() -> str {
+    let lines: Vec<str> = [
+        "blood-ui ${version()}: add BloodUI components to your Blood package"
+        ""
+        "Usage:"
+        "  blood-ui init [--registry URL] [--dir DIR] [--namespace NS] [--force]"
+        "  blood-ui add <item>... [--overwrite] [--dry-run]"
+        "  blood-ui view <item>"
+        "  blood-ui list"
+        ""
+        "Items are registry names (theme), @blood-ui/<name>, URLs, or paths to item JSON."
+        ""
+        "Options:"
+        "  --cwd DIR       run in DIR instead of the current directory"
+        "  --registry URL  registry template containing {name}, overrides blood-ui.json"
+        "  --dir DIR       where components are written (default ui)"
+        "  --namespace NS  namespace for installed files (default <package>.ui)"
+    ]
+    std.text.join(lines, "\n")
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } fails { CliError } {
+    try { std.sys.Stdio.write_out(std.bytes.of_str("${text}\n"))? } catch { _ => { fail CliError { message: "could not write to stdout" } } }
+}
+
+priv fn read_manifest(cwd: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(std.path.join(cwd, "package.blood")) ?? ""
+}
+
+pub fn dependency_hint() -> str {
+    let lines: Vec<str> = [
+        "Add BloodUI to package.blood, then run blood pkg lock:"
+        "    deps: ["
+        "        Dep { name: \"bloodui\", source: .Git { url: \"https://github.com/Mail-0/BloodUI.git\", branch: \"main\" }, allow_ffi: true, caps: [.Fs] },"
+        "    ]"
+        "    grants: ["
+        "        Grant { via: [\"bloodui\", \"ui\"], allow_ffi: true, allow_callbacks: [\"blood_ui_live_relayout_cb\"] },"
+        "    ]"
+    ]
+    std.text.join(lines, "\n")
+}
+
+pub fn default_config(manifest: str) -> Config {
+    Config { dir: default_dir(manifest), r#namespace: default_namespace(package_name(manifest)) }
+}
+
+pub fn effective_config(args: Args) -> Config needs { std.sys.Fs } fails { CliError } {
+    let config = Config.load(args.cwd)? ?? default_config(read_manifest(args.cwd))
+    if !args.registry.is_empty() { config.registry = args.registry.clone() }
+    if !args.dir.is_empty() { config.dir = args.dir.clone() }
+    if !args.r#namespace.is_empty() { config.r#namespace = args.r#namespace.clone() }
+    config
+}
+
+priv fn init(args: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let manifest = read_manifest(args.cwd)
+    if manifest.is_empty() { fail CliError { message: "no package.blood in ${args.cwd}; run blood new first" } }
+    let path = std.path.join(args.cwd, config_file())
+    if (std.sys.Fs.exists(path) ?? false) && !args.force { fail CliError { message: "${config_file()} already exists; pass --force to replace it" } }
+    let config = Config {
+        registry: if args.registry.is_empty() { canonical_registry() } else { args.registry.clone() }
+        dir: if args.dir.is_empty() { default_dir(manifest) } else { args.dir.clone() }
+        r#namespace: if args.r#namespace.is_empty() { default_namespace(package_name(manifest)) } else { args.r#namespace.clone() }
+    }
+    config.save(args.cwd)?
+    say("Wrote ${config_file()}: components go in ${config.dir}/ under namespace ${config.r#namespace}")?
+    if !manifest.contains("\"bloodui\"") { say(dependency_hint())? }
+    0
+}
+
+priv fn add(args: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { CliError } {
+    if args.items.is_empty() { fail CliError { message: "add needs at least one item, for example: blood-ui add theme" } }
+    let config = effective_config(args)?
+    let items = resolve(config, args.items)?
+    let files = plan_files(config, args.cwd, items)
+    let skipped: u64 = 0
+    for file in files {
+        if args.dry_run {
+            say("would write ${file.path} (${file.item})")?
+            continue
+        }
+        match write_planned(file, args.overwrite)? {
+            .Created => say("created ${file.path}")?
+            .Overwritten => say("overwrote ${file.path}")?
+            .Unchanged => say("unchanged ${file.path}")?
+            .Skipped => {
+                say("skipped ${file.path}: it differs from the registry, pass --overwrite to replace it")?
+                skipped += 1
+            }
+        }
+    }
+    if skipped > 0 { say("${skipped} file(s) skipped")? }
+    if !args.dry_run && !read_manifest(args.cwd).contains("\"bloodui\"") { say(dependency_hint())? }
+    0
+}
+
+priv fn view(args: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { CliError } {
+    if args.items.is_empty() { fail CliError { message: "view needs an item, for example: blood-ui view theme" } }
+    let config = effective_config(args)?
+    for requested in args.items {
+        let address = item_address(config, requested)
+        let item = RegistryItem.parse(fetch_text(address)?, address)?
+        for file in item.files {
+            say("// ${install_target(config, file.target)}")?
+            say(rewrite_namespace(file.content, config.r#namespace))?
+        }
+    }
+    0
+}
+
+priv fn list(args: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { CliError } {
+    let config = effective_config(args)?
+    let address = config.registry.replace("{name}", "registry")
+    for entry in parse_index(fetch_text(address)?, address)? {
+        if entry.description.is_empty() { say(entry.name)? } else { say("${entry.name}  ${entry.description}")? }
+    }
+    0
+}
+
+pub fn run(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let args = Args.parse(argv)
+    if !args.error.is_empty() {
+        std.sys.Stdio.eprintln("blood-ui: ${args.error}")
+        return 2
+    }
+    if args.help || args.command.is_empty() || args.command == "help" {
+        let printed = try say(usage())
+        return if printed.is_ok() { 0 } else { 1 }
+    }
+    let result = try {
+        match args.command {
+            "version" => {
+                say(version())?
+                0u8
+            }
+            "init" => init(args)?
+            "add" => add(args)?
+            "view" => view(args)?
+            "list" => list(args)?
+            _ => { fail CliError { message: "unknown command ${args.command}; run blood-ui --help" } }
+        }
+    }
+    match result {
+        .Ok(code) => code
+        .Err(e) => {
+            std.sys.Stdio.eprintln("blood-ui: ${e.message}")
+            1
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run(std.os.args())
+    }
+}

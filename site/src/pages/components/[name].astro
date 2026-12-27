@@ -1,0 +1,37 @@
+---
+import { Code } from "astro:components";
+import Base from "../../layouts/Base.astro";
+import { loadItems, registryUrl, type RegistryItem } from "../../lib/registry";
+
+export function getStaticPaths() {
+  return loadItems().map((item) => ({ params: { name: item.name }, props: { item } }));
+}
+
+const { item } = Astro.props as { item: RegistryItem };
+const native = `blood-ui add ${item.name}`;
+const shadcn = `npx shadcn@latest add ${registryUrl}/${item.name}.json`;
+---
+<Base title={`${item.title} | BloodUI`} description={item.description}>
+  <p class="crumb"><a href="/components">Components</a> / {item.name}</p>
+  <h1>{item.title}</h1>
+  <p>{item.description}</p>
+
+  <h3>Install</h3>
+  <Code code={native} lang="sh" theme="github-dark-default" />
+  <p>Or with the shadcn CLI:</p>
+  <Code code={shadcn} lang="sh" theme="github-dark-default" />
+  {item.registryDependencies.length > 0 && (
+    <p>Also installs: {item.registryDependencies.map((dep) => <code>{dep}</code>)}</p>
+  )}
+
+  {item.files.map((file) => (
+    <>
+      <h3>{file.target}</h3>
+      <Code code={file.content} lang="rust" theme="github-dark-default" />
+    </>
+  ))}
+</Base>
+
+<style>
+  .crumb { font-size: 13px; color: var(--ink-3); }
+</style>
