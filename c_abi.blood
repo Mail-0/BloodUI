@@ -459,7 +459,8 @@ pub fn cabi_push_mouse_event(engine: u64, window: u64, event: CabiEvent) -> bool
 pub fn cabi_push_key_event(engine: u64, window: u64, kind: u32, modifiers: u32, detail: u32, key_bytes: [u8], text_bytes: [u8]) -> bool {
     if kind < 4 || kind > 5 || key_bytes.is_empty() { return false }
     let .Ok(key) = (try { std.bytes.to_str(key_bytes)? }) else { return false }
-    let .Ok(text) = (try { std.bytes.to_str(text_bytes)? }) else { return false }
+    let .Ok(typed) = (try { std.bytes.to_str(text_bytes)? }) else { return false }
+    let text = if kind == 4 { typed } else { "" }
     cabi_window_write(engine, window, false) { win =>
         win.events.push(CabiQueuedEvent { event: CabiEvent { kind, modifiers, detail, key_len: key.len(), text_len: text.len() }, key: key.clone(), text: text.clone() })
         true
@@ -481,7 +482,7 @@ priv fn cabi_mouse_button(button: MouseButton) -> u32 {
 }
 
 priv fn cabi_native_key(kind: u32, detail: u32, stroke: Keystroke) -> CabiQueuedEvent {
-    let text = if stroke.key_char is .Some(value) { value.clone() } else { "" }
+    let text = if kind == 4 && stroke.key_char is .Some(value) { value.clone() } else { "" }
     CabiQueuedEvent { event: CabiEvent { kind, detail, modifiers: cabi_modifiers(stroke.modifiers), key_len: stroke.key.len(), text_len: text.len() }, key: stroke.key.clone(), text }
 }
 

@@ -62,6 +62,11 @@ test "C ABI queues input without consuming keys on short reads and shapes UTF-8"
     assert cabi_poll_event(engine, window, 0, mut event, mut printable) == 1
     assert printable == [97u8, 195u8, 137u8]
     assert cabi_poll_event(engine, window, 0, mut event, mut key) == 0
+    let released = cabi_native_key(5, 0, Keystroke { key: "a", key_char: .Some("A") })
+    assert released.event.key_len == 1 && released.event.text_len == 0 && released.text.is_empty()
+    assert cabi_push_key_event(engine, window, 5, 2, 0, [97], [65])
+    assert cabi_poll_event(engine, window, 0, mut event, mut short) == 1
+    assert event.kind == 5 && event.key_len == 1 && event.text_len == 0 && short[0] == 97
     let metrics = CabiTextMetrics {}
     assert cabi_measure_text(engine, window, [195, 169], 16.0, 0.0, mut metrics)
     assert metrics.width > 0.0 && metrics.lines == 1

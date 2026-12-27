@@ -95,6 +95,8 @@ test "native event translation maps keyboard, focus and close and ignores unsupp
     assert typed.keystroke.key_char == .Some("é") && typed.keystroke.modifiers.alt
     let .Some(.KeyUp(up)) = translate_host_event(native_test_event(ui.engine.EV_KEY_UP, 1, 63234, 0), 1.0) else { assert false; return }
     assert up.keystroke.key == "left" && up.keystroke.modifiers.platform
+    let .Some(.KeyUp(released)) = translate_host_event(native_test_event(ui.engine.EV_KEY_UP, 2, 65, 0), 1.0) else { assert false; return }
+    assert released.keystroke.key == "a" && released.keystroke.key_char.is_none() && released.keystroke.modifiers.shift
     assert translate_host_event(native_test_event(ui.engine.EV_FOCUS, 0, 0, 0), 1.0) is .Some(.Focus(true))
     assert translate_host_event(native_test_event(ui.engine.EV_BLUR, 0, 0, 0), 1.0) is .Some(.Focus(false))
     assert translate_host_event(native_test_event(ui.engine.EV_QUIT, 0, 0, 0), 1.0) is .Some(.Close)

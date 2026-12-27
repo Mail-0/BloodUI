@@ -428,7 +428,7 @@ pub fn translate_host_event(ev: ui.engine.HostEvent, scale_factor: f32, ime_text
         }
         ui.engine.EV_KEY_UP => {
             let .Some(keystroke) = native_key(ev.a, modifiers) else { return .None }
-            .Some(.KeyUp(KeyUpEvent { keystroke }))
+            .Some(.KeyUp(KeyUpEvent { keystroke: Keystroke { key_char: .None, ..keystroke } }))
         }
         ui.engine.EV_RESIZE => if ev.a < 0 || ev.b < 0 { .None } else { .Some(.Resize(size(px(ev.a.to_f32() * scale), px(ev.b.to_f32() * scale)))) }
         ui.engine.EV_FOCUS => .Some(.Focus(true))
