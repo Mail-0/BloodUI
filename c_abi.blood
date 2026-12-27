@@ -481,7 +481,7 @@ priv fn cabi_mouse_button(button: MouseButton) -> u32 {
 }
 
 priv fn cabi_native_key(kind: u32, detail: u32, stroke: Keystroke) -> CabiQueuedEvent {
-    let text = if stroke.key_char is .Some(value) { value } else { "" }
+    let text = if stroke.key_char is .Some(value) { value.clone() } else { "" }
     CabiQueuedEvent { event: CabiEvent { kind, detail, modifiers: cabi_modifiers(stroke.modifiers), key_len: stroke.key.len(), text_len: text.len() }, key: stroke.key.clone(), text }
 }
 
