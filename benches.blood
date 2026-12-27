@@ -84,3 +84,175 @@ pub fn bench_uniform_list_1m_scroll(mut b: std.perf.Bencher) -> u64 {
     let .Some(sum) = checksum else { assert false; return 0 }
     sum
 }
+
+pub fn bench_rune_static_repaint(mut b: std.perf.Bencher) -> u64 {
+    let checksum: Option<u64> = try {
+        let bench = RuneStaticBench.open()?
+        defer bench.close()
+        let sum: u64 = 0
+        while b.step() { sum = sum.wrapping_add(bench.frame()?.checksum()) }
+        sum
+    }
+    let .Some(sum) = checksum else { assert false; return 0 }
+    sum
+}
+
+pub fn bench_rune_rebuild_50k_virt(mut b: std.perf.Bencher) -> u64 {
+    let checksum: Option<u64> = try {
+        let bench = RuneListBench.open(RUNE_LIST_50K, 1120.0, 760.0, .RebuildVirt)?
+        defer bench.close()
+        let sum: u64 = 0
+        while b.step() { sum = sum.wrapping_add(bench.frame_rebuild()?.checksum()) }
+        sum
+    }
+    let .Some(sum) = checksum else { assert false; return 0 }
+    sum
+}
+
+pub fn bench_rune_rebuild_50k_eager(mut b: std.perf.Bencher) -> u64 {
+    let checksum: Option<u64> = try {
+        let bench = RuneListBench.open(RUNE_LIST_50K, 1120.0, 760.0, .RebuildEager)?
+        defer bench.close()
+        let sum: u64 = 0
+        while b.step() { sum = sum.wrapping_add(bench.frame_rebuild()?.checksum()) }
+        sum
+    }
+    let .Some(sum) = checksum else { assert false; return 0 }
+    sum
+}
+
+pub fn bench_rune_dynamic_list_churn_virt(mut b: std.perf.Bencher) -> u64 {
+    let checksum: Option<u64> = try {
+        let bench = RuneChurnBench.open()?
+        defer bench.close()
+        let sum: u64 = 0
+        while b.step() { sum = sum.wrapping_add(bench.frame()?.checksum()) }
+        sum
+    }
+    let .Some(sum) = checksum else { assert false; return 0 }
+    sum
+}
+
+pub fn bench_rune_grid_13k_virt(mut b: std.perf.Bencher) -> u64 {
+    let checksum: Option<u64> = try {
+        let bench = RuneGridBench.open(true)?
+        defer bench.close()
+        let sum: u64 = 0
+        while b.step() { sum = sum.wrapping_add(bench.frame()?.checksum()) }
+        sum
+    }
+    let .Some(sum) = checksum else { assert false; return 0 }
+    sum
+}
+
+pub fn bench_rune_grid_13k_eager(mut b: std.perf.Bencher) -> u64 {
+    let checksum: Option<u64> = try {
+        let bench = RuneGridBench.open(false)?
+        defer bench.close()
+        let sum: u64 = 0
+        while b.step() { sum = sum.wrapping_add(bench.frame()?.checksum()) }
+        sum
+    }
+    let .Some(sum) = checksum else { assert false; return 0 }
+    sum
+}
+
+pub fn bench_rune_resize_10k_virt(mut b: std.perf.Bencher) -> u64 {
+    let checksum: Option<u64> = try {
+        let bench = RuneListBench.open(RUNE_RESIZE_ROWS, 960.0, 760.0, .ResizeVirt)?
+        defer bench.close()
+        let sum: u64 = 0
+        while b.step() { sum = sum.wrapping_add(bench.frame_resize()?.checksum()) }
+        sum
+    }
+    let .Some(sum) = checksum else { assert false; return 0 }
+    sum
+}
+
+pub fn bench_rune_resize_10k_eager(mut b: std.perf.Bencher) -> u64 {
+    let checksum: Option<u64> = try {
+        let bench = RuneListBench.open(RUNE_RESIZE_ROWS, 960.0, 760.0, .ResizeEager)?
+        defer bench.close()
+        let sum: u64 = 0
+        while b.step() { sum = sum.wrapping_add(bench.frame_resize()?.checksum()) }
+        sum
+    }
+    let .Some(sum) = checksum else { assert false; return 0 }
+    sum
+}
+
+pub fn bench_rune_editor_typing(mut b: std.perf.Bencher) -> u64 {
+    let checksum: Option<u64> = try {
+        let bench = RuneEditorBench.open()?
+        defer bench.close()
+        let sum: u64 = 0
+        while b.step() { sum = sum.wrapping_add(bench.frame()?.checksum()) }
+        sum
+    }
+    let .Some(sum) = checksum else { assert false; return 0 }
+    sum
+}
+
+pub fn bench_rune_micro_point_hit(mut b: std.perf.Bencher) -> u64 {
+    let checksum: Option<u64> = try {
+        let bench = RuneHitBench.open(false)?
+        defer bench.close()
+        let sum: u64 = 0
+        while b.step() { sum = sum.wrapping_add(bench.pick_step()) }
+        sum
+    }
+    let .Some(sum) = checksum else { assert false; return 0 }
+    sum
+}
+
+pub fn bench_rune_micro_point_hit_all(mut b: std.perf.Bencher) -> u64 {
+    let checksum: Option<u64> = try {
+        let bench = RuneHitBench.open(true)?
+        defer bench.close()
+        let sum: u64 = 0
+        while b.step() { sum = sum.wrapping_add(bench.pick_step()) }
+        sum
+    }
+    let .Some(sum) = checksum else { assert false; return 0 }
+    sum
+}
+
+pub fn bench_rune_micro_warm_shape(mut b: std.perf.Bencher) -> u64 {
+    let checksum: Option<u64> = try {
+        let ts = TextSystem.new()
+        let _ = ts.load_embedded_font()?
+        let _ = rune_micro_warm_shape_once(mut ts)
+        let sum: u64 = 0
+        while b.step() { sum = sum.wrapping_add(rune_micro_warm_shape_once(mut ts)) }
+        sum
+    }
+    let .Some(sum) = checksum else { assert false; return 0 }
+    sum
+}
+
+pub fn bench_rune_micro_cold_wrap(mut b: std.perf.Bencher) -> u64 {
+    let checksum: Option<u64> = try {
+        let ts = TextSystem.new()
+        let _ = ts.load_embedded_font()?
+        for i in 0u64..16384u64 {
+            let filler = "f$i"
+            let fruns: Vec<FontRun> = [FontRun { len: filler.len() }]
+            let _ = ts.shape_line(filler, px(14.0), fruns)
+        }
+        let corpus: Vec<str> = Vec.with_capacity<str>(1024)
+        for i in 0u64..1024u64 {
+            corpus.push(rune_micro_cold_wrap_line(i))
+        }
+        let cursor: u64 = 0
+        let sum: u64 = 0
+        while b.step() {
+            let line = corpus[cursor % corpus.len()]
+            cursor += 1
+            let runs: Vec<FontRun> = [FontRun { len: line.len() }]
+            sum = sum.wrapping_add(ts.wrap_line(line, px(14.0), runs, px(840.0)).line_count())
+        }
+        sum
+    }
+    let .Some(sum) = checksum else { assert false; return 0 }
+    sum
+}
