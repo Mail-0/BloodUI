@@ -102,12 +102,17 @@ pub enum ImeEvent {
     Cancel
 }
 
+priv struct ReplacedImeSelection {
+    text: str
+    caret_at_start: bool
+}
+
 pub struct ImeState {
     priv text: str
     priv selection: TextRange
     priv marked: Option<TextRange>
     priv caret_at_start: bool = false
-    priv replaced_selection: Option<str> = .None
+    priv replaced_selection: Option<ReplacedImeSelection> = .None
 }
 
 pub fn ImeState.new(move text: str) -> ImeState {
@@ -153,10 +158,10 @@ priv fn ime_replace_range(mut state: ImeState, range: TextRange, replacement: st
 pub fn ImeState.mark(mut state: ImeState, text: str, selection: TextRange) -> () fails { ImeError } {
     if !valid_text_range(text, selection) { fail .InvalidRange }
     let range = state.marked ?? state.selection
-    let replaced: Option<str> = if state.marked.is_some() {
+    let replaced: Option<ReplacedImeSelection> = if state.marked.is_some() {
         state.replaced_selection.clone()
     } else if range.start < range.end {
-        .Some(state.text[range.start..range.end].clone())
+        .Some(ReplacedImeSelection { text: state.text[range.start..range.end].clone(), caret_at_start: state.caret_at_start })
     } else { .None }
     state.replace(range, text)?
     state.replaced_selection = move replaced
@@ -176,9 +181,13 @@ pub fn ImeState.unmark(mut state: ImeState) {
 
 priv fn ime_cancel(mut state: ImeState) -> () fails { ImeError } {
     if state.marked is .Some(range) {
-        let original = state.replaced_selection.clone() ?? ""
-        state.replace(range, original)?
-        state.selection = TextRange { start: range.start, end: range.start + original.len() }
+        if state.replaced_selection.clone() is .Some(original) {
+            state.replace(range, original.text)?
+            state.selection = TextRange { start: range.start, end: range.start + original.text.len() }
+            state.caret_at_start = original.caret_at_start
+        } else {
+            state.replace(range, "")?
+        }
     } else { state.unmark() }
 }
 

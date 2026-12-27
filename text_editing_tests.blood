@@ -79,6 +79,23 @@ test "cancel and empty preedit restore the original selection after multiple upd
     assert state.text() == "aé!" && state.selection() == selection && state.marked_range().is_none()
 }
 
+test "IME cancel and empty preedit preserve the active end of a backward selection" {
+    let state = ImeState.new("abcd")
+    state.move_left(true)
+    state.move_left(true)
+    let selection = TextRange { start: 2, end: 4 }
+    let cursor = TextRange { start: 1, end: 1 }
+    state.apply_event(.Preedit { text: "x", cursor })?
+    state.apply_event(.Preedit { text: "xy", cursor })?
+    state.apply_event(.Cancel)?
+    assert state.text() == "abcd" && state.selection() == selection && state.cursor() == 2
+    state.apply_event(.Preedit { text: "x", cursor })?
+    state.apply_event(.Preedit { text: "", cursor: TextRange { start: 0, end: 0 } })?
+    assert state.selection() == selection && state.cursor() == 2
+    state.move_right(true)
+    assert state.selection() == TextRange { start: 3, end: 4 } && state.cursor() == 3
+}
+
 test "IME candidate anchors follow the caret or the visual start of marked text" {
     let system = TextSystem.new()
     let state = ImeState.new("ab")
