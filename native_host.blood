@@ -509,21 +509,26 @@ pub fn NativeWindow.announce_a11y(native: NativeWindow, text: str, polite: bool)
     ui.WindowHost.a11y_announce(native.handle, bytes.view_of(), if polite { 1 } else { 0 }) == 1
 }
 
-priv fn run_file_dialog(args: Vec<str>) -> Vec<str> needs { std.sys.Process } {
+priv fn run_file_dialog(args: Vec<str>) -> Option<str> needs { std.sys.Process } {
     let cmd = std.sys.command(args[0])
     for i in 1..args.len() { std.sys.arg(mut cmd, args[i]) }
     let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
-    if ran is .Some(output) { parse_file_dialog_output(output.stdout) } else { [] }
+    if ran is .Some(output) { .Some(move output.stdout) } else { .None }
 }
 
 pub fn NativeWindow.open_file_dialog(platform: NativePlatform, options: FileDialogOptions) -> Option<Vec<str>> needs { std.sys.Process } {
-    let paths = run_file_dialog(file_dialog_open_command(platform, options))
+    let .Some(stdout) = run_file_dialog(file_dialog_open_command(platform, options)) else { return .None }
+    if !options.multiple {
+        let .Some(path) = parse_single_file_dialog_output(stdout) else { return .None }
+        return .Some([move path])
+    }
+    let paths = parse_file_dialog_output(stdout)
     if paths.is_empty() { .None } else { .Some(move paths) }
 }
 
 pub fn NativeWindow.save_file_dialog(platform: NativePlatform, options: FileDialogOptions) -> Option<str> needs { std.sys.Process } {
-    let paths = run_file_dialog(file_dialog_save_command(platform, options))
-    if paths.is_empty() { .None } else { .Some(paths[0].clone()) }
+    let .Some(stdout) = run_file_dialog(file_dialog_save_command(platform, options)) else { return .None }
+    parse_single_file_dialog_output(stdout)
 }
 
 pub fn NativeWindow.dispatch_event(mut native: NativeWindow, move event: NativeEvent, mut app: App) -> WindowEventDispatch needs { ui.WindowHost } fails { WindowError } {

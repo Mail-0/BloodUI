@@ -308,6 +308,15 @@ pub fn parse_file_dialog_output(stdout: str) -> Vec<str> {
     paths
 }
 
+pub fn parse_single_file_dialog_output(stdout: str) -> Option<str> {
+    let end = stdout.len()
+    if end > 0 && stdout.byte(end - 1) == 10 {
+        end -= 1
+        if end > 0 && stdout.byte(end - 1) == 13 { end -= 1 }
+    }
+    if end == 0 { .None } else { .Some(stdout[0..end].clone()) }
+}
+
 @derive(Copy, Eq)
 pub struct TextRange {
     pub start: u64

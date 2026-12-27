@@ -200,6 +200,15 @@ test "platform file dialog commands build safe arguments and headless returns no
     }
 }
 
+test "platform single file dialog output preserves embedded and trailing filename newlines" {
+    assert parse_single_file_dialog_output("/tmp/part\nname\n") == .Some("/tmp/part\nname")
+    assert parse_single_file_dialog_output("/tmp/part\nname\r\n") == .Some("/tmp/part\nname")
+    assert parse_single_file_dialog_output("/tmp/name\n\n") == .Some("/tmp/name\n")
+    assert parse_single_file_dialog_output("/tmp/name\r") == .Some("/tmp/name\r")
+    assert parse_single_file_dialog_output("\r\n").is_none()
+    assert parse_single_file_dialog_output("").is_none()
+}
+
 test "platform external drops complete against current hitboxes without changing internal drag results" {
     let window = Window.new(WindowId { value: 0 }, parity_options())?
     let _ = window.render(div().w_full().h_full().cursor_pointer())?
