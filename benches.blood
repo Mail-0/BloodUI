@@ -234,13 +234,12 @@ pub fn bench_rune_micro_cold_wrap(mut b: std.perf.Bencher) -> u64 {
     let checksum: Option<u64> = try {
         let ts = TextSystem.new()
         let _ = ts.load_embedded_font()?
-        let corpus = rune_micro_cold_wrap_corpus(1024)
+        let corpus = rune_micro_cold_wrap_corpus(16385)
         let cursor: u64 = 0
         let sum: u64 = 0
         while b.step() {
             let line = corpus[cursor % corpus.len()]
             cursor += 1
-            if cursor % corpus.len() == 0 { ts.clear_caches() }
             let runs: Vec<FontRun> = [FontRun { len: line.len() }]
             sum = sum.wrapping_add(ts.wrap_line(line, px(14.0), runs, px(840.0)).line_count())
         }
