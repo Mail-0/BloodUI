@@ -1,0 +1,20 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry.json",
+  "name": "blood-ui",
+  "homepage": "https://blood-ui.com",
+  "items": [
+    {
+      "name": "theme",
+      "type": "registry:file",
+      "title": "Theme",
+      "description": "Light and dark design tokens stored as an app global.",
+      "files": [
+        {
+          "path": "registry/default/theme/theme.blood",
+          "type": "registry:file",
+          "target": "ui/theme.blood"
+        }
+      ]
+    }
+  ]
+}

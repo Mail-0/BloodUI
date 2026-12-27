@@ -1,0 +1,100 @@
+namespace bloodui.cli
+
+priv fn local_config(registry: str) -> Config { Config { registry: registry.clone(), dir: "ui", r#namespace: "app.ui" } }
+
+priv fn theme_json() -> str {
+    "{\"$$schema\":\"https://ui.shadcn.com/schema/registry-item.json\",\"name\":\"theme\",\"type\":\"registry:file\",\"description\":\"Tokens\",\"files\":[{\"path\":\"registry/default/theme/theme.blood\",\"type\":\"registry:file\",\"target\":\"ui/theme.blood\",\"content\":\"namespace bloodui.kit\\n\\npub fn tone() -> u64 { 1 }\\n\"}]}"
+}
+
+priv fn badge_json() -> str {
+    "{\"name\":\"badge\",\"type\":\"registry:file\",\"registryDependencies\":[\"https://blood-ui.com/r/theme.json\"],\"files\":[{\"path\":\"registry/default/badge/badge.blood\",\"type\":\"registry:file\",\"content\":\"namespace bloodui.kit\\n\\npub fn badge_tone() -> u64 { bloodui.kit.tone() }\\n\"}]}"
+}
+
+test "item addresses resolve names, scoped names, urls and paths" {
+    let canonical = Config {}
+    assert item_address(canonical, "theme") == "https://blood-ui.com/r/theme.json"
+    assert item_address(canonical, "@blood-ui/theme") == "https://blood-ui.com/r/theme.json"
+    assert item_address(canonical, "https://example.com/r/x.json") == "https://example.com/r/x.json"
+    assert item_address(canonical, "./local/x.json") == "./local/x.json"
+    let local = local_config("site/public/r/{name}.json")
+    assert item_address(local, "theme") == "site/public/r/theme.json"
+    assert item_address(local, "https://blood-ui.com/r/theme.json") == "site/public/r/theme.json"
+}
+
+test "namespace rewrite renames the declaration and qualified references" {
+    let rewritten = rewrite_namespace("namespace bloodui.kit\n\npub fn a() -> u64 { bloodui.kit.b() }\n", "app.ui")
+    assert rewritten == "namespace app.ui\n\npub fn a() -> u64 { app.ui.b() }\n"
+    assert rewrite_namespace("namespace bloodui.kitchen\n", "app.ui") == "namespace bloodui.kitchen\n"
+}
+
+test "default namespace comes from the package name" {
+    assert package_name("Package {\n    name: \"demo\"\n}\n") == "demo"
+    assert package_name("Package {}") == ""
+    assert default_namespace("demo") == "demo.ui"
+    assert default_namespace("my-app") == "ui"
+    assert default_namespace("") == "ui"
+}
+
+test "install targets map ui/ into the configured dir" {
+    let config = Config { dir: "src/components" }
+    assert install_target(config, "ui/theme.blood") == "src/components/theme.blood"
+    assert install_target(config, "lib/x.blood") == "lib/x.blood"
+    assert base_name("a/b/c.blood") == "c.blood"
+    assert base_name("c.blood") == "c.blood"
+}
+
+test "args parse commands, items and options" {
+    let args = Args.parse(["add", "theme", "@blood-ui/badge", "--overwrite", "--cwd", "/tmp/x", "--namespace", "app.kit"])
+    assert args.command == "add"
+    assert args.items.len() == 2
+    assert args.overwrite
+    assert args.cwd == "/tmp/x"
+    assert args.r#namespace == "app.kit"
+    assert Args.parse(["--registry"]).error == "--registry needs a value"
+    assert Args.parse(["--nope"]).error == "unknown option --nope"
+    assert Args.parse(["--version"]).command == "version"
+}
+
+test "registry items and index parse from shadcn json" {
+    let item = RegistryItem.parse(badge_json(), "badge.json")?
+    assert item.name == "badge"
+    assert item.dependencies.len() == 1
+    assert item.files.len() == 1
+    assert item.files[0].target == "ui/badge.blood"
+    let index = parse_index("{\"name\":\"blood-ui\",\"items\":[{\"name\":\"theme\",\"description\":\"Tokens\"}]}", "registry.json")?
+    assert index.len() == 1
+    assert index[0].description == "Tokens"
+    let missing = try RegistryItem.parse("{\"name\":\"x\"}", "x.json")
+    assert missing.is_err()
+    let broken = try RegistryItem.parse("{", "x.json")
+    assert broken.is_err()
+}
+
+test "add resolves dependencies first and never clobbers local edits" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("blood-ui-cli")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all(std.path.join(root, "r"))?
+        std.sys.write_text(std.path.join(root, "r/theme.json"), theme_json())?
+        std.sys.write_text(std.path.join(root, "r/badge.json"), badge_json())?
+        let config = local_config(std.path.join(root, "r/{name}.json"))
+        let items = resolve(config, ["badge", "@blood-ui/theme"])?
+        assert items.len() == 2
+        assert items[0].name == "theme"
+        assert items[1].name == "badge"
+        let files = plan_files(config, root, items)
+        for file in files { assert write_planned(file, false)? == .Created }
+        let badge_path = std.path.join(root, "ui/badge.blood")
+        assert std.sys.Fs.read_text(badge_path)? == "namespace app.ui\n\npub fn badge_tone() -> u64 { app.ui.tone() }\n"
+        assert write_planned(files[1], false)? == .Unchanged
+        std.sys.write_text(badge_path, "local edit")?
+        assert write_planned(files[1], false)? == .Skipped
+        assert std.sys.Fs.read_text(badge_path)? == "local edit"
+        assert write_planned(files[1], true)? == .Overwritten
+        config.save(root)?
+        let loaded = Config.load(root)? ?? Config {}
+        assert loaded.r#namespace == "app.ui"
+        assert loaded.registry == config.registry
+    }
+}

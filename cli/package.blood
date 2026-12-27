@@ -1,0 +1,6 @@
+Package {
+    name: "bloodui.cli"
+    version: "0.1.0"
+    entry: "bloodui.cli.main"
+    caps: [.Fs, .Process, .Env, .Stdio]
+}
