@@ -52,7 +52,7 @@ Each frame times layout, prepaint, and paint (`render_ns`) separately from `comp
 
 ## Rune comparison
 
-`rune_bench.blood` and `bench_rune_*` in `benches.blood` port [Rune](https://github.com/anomalyco/rune)'s `examples/perf-bench` workloads (same element counts, sizes, state changes, and input sequences) to BloodUI. To compare in both directions, BloodUI's `dashboard_table` and `realistic_ui` fixtures were also ported locally to Rune using matching non-virtualized rows, syntax color spans (`ColorSpan`), and per-panel `memo` keys (`ws.project`, `ws.editor.0`, `ws.editor.1`, `ws.agent`).
+`rune_bench.blood` and `bench_rune_*` in `benches.blood` port [Rune](https://github.com/anomalyco/rune)'s `examples/perf-bench` workloads (same element counts, sizes, state changes, and input sequences) to BloodUI. To compare in both directions, BloodUI's `dashboard_table` and `realistic_ui` fixtures were also ported to Rune under `bench/rune_ports/` using matching non-virtualized rows, syntax color spans (`ColorSpan`), and per-panel `memo` keys (`ws.project`, `ws.editor.0`, `ws.editor.1`, `ws.agent`).
 
 Both frameworks were measured on the same GPU-less Linux x86_64 VM (2 vCPUs, CPU frame time only; Rune headless runs built with `--profile perf` at commit `fe9b5cfd5409` omit GPU upload and presentation; BloodUI `blood bench` built at `-O3`). Numbers below are medians (and min-max ranges) across 3 alternating paired runs (11 measured iterations per run for Rune, 7 samples per run for BloodUI). Ratio is `Rune ms / BloodUI ms` (`>1x` means BloodUI is faster; `<1x` means Rune is faster).
 
@@ -68,9 +68,9 @@ Both frameworks were measured on the same GPU-less Linux x86_64 VM (2 vCPUs, CPU
 | `resize_10k_eager` | Rune -> BloodUI | 3.0648 (3.0233-3.1423) | 19.1514 (12.0925-23.2793) | 0.16x | Yes |
 | `micro_point_hit` | Rune -> BloodUI | 0.000094 (0.000094-0.000103) | 0.000016 (0.000015-0.000016) | 6.06x | Yes |
 | `micro_point_hit_all` | Rune -> BloodUI | 0.000103 (0.000101-0.000108) | 0.000053 (0.000050-0.000053) | 1.95x | Yes |
-| `editor_typing` | Rune -> BloodUI | 0.2181 (0.2175-0.3320) | 0.2180 (0.2106-0.2247) | 1.00x | No |
+| `editor_typing` | Rune -> BloodUI | 0.2181 (0.2175-0.3320) | 0.2670 (0.2576-0.2736) | 0.82x | No |
 | `micro_warm_shape` | Rune -> BloodUI | 0.000043 (0.000043-0.000047) | 0.001536 (0.001533-0.001552) | 0.03x | No |
-| `micro_cold_wrap` | Rune -> BloodUI | 0.0224 (0.0208-0.0234) | 0.0180 (0.0164-0.0193) | 1.24x | No |
+| `micro_cold_wrap` | Rune -> BloodUI | 0.0224 (0.0208-0.0234) | 0.0215 (0.0184-0.0323) | 1.04x | No |
 | `dashboard_table_30_refresh` | BloodUI -> Rune | 0.1511 (0.1312-0.1599) | 0.0779 (0.0775-0.0797) | 1.94x | Yes |
 | `dashboard_table_30_hover` | BloodUI -> Rune | 0.1743 (0.1570-0.1800) | 0.0783 (0.0749-0.0833) | 2.23x | Yes |
 | `dashboard_table_30_scroll` | BloodUI -> Rune | 1.2381 (1.1215-1.2925) | 0.0828 (0.0810-0.0875) | 14.96x | Yes |
@@ -89,14 +89,13 @@ Both frameworks were measured on the same GPU-less Linux x86_64 VM (2 vCPUs, CPU
 | `realistic_ui_agent_streaming` | BloodUI -> Rune | 0.9579 (0.9148-1.1232) | 0.1740 (0.1665-0.2429) | 5.50x | Yes |
 | `realistic_ui_hover` | BloodUI -> Rune | 0.2382 (0.2285-0.2577) | 0.0797 (0.0767-0.0843) | 2.99x | Yes |
 | `realistic_ui_window_resize` | BloodUI -> Rune | 2.3640 (2.2276-2.7287) | 0.2841 (0.2774-0.5894) | 8.32x | Yes |
-| `realistic_ui_font_zoom` | BloodUI -> Rune | 4.3640 (4.3478-6.3905) | 0.2548 (0.2508-0.2890) | 17.13x | Yes |
+| `realistic_ui_font_zoom` | BloodUI -> Rune | 4.3640 (4.3478-6.3905) | 0.2548 (0.2508-0.2890) | 17.13x | No |
 
-- **Geometric mean (28 comparable scenarios):** 3.60x faster for BloodUI overall (1.99x on the 9 Rune-originated scenarios, 4.78x on the 19 BloodUI-originated scenarios).
-- **Architectural takeaways:** Rune is 1.6x-6.2x faster on large eager list rebuilds/resizes (`rebuild_50k_eager`, `resize_10k_eager`) where its retained node tree (`PaintKeep` + incremental layout diffing) avoids rebuilding unchanged subtrees. BloodUI is faster on `dashboard_table`, `realistic_ui`, `grid_13k` (both virtual and eager), virtualized lists, and point hit-testing, where its per-frame `Ui` arena and viewport culling incur less per-frame reconciliation overhead.
+- **Geometric mean (27 comparable scenarios):** 3.40x faster for BloodUI overall (1.99x on the 9 Rune-originated scenarios, 4.45x on the 18 BloodUI-originated scenarios).
+- **Architectural takeaways:** Rune is 1.6x-6.2x faster on large eager list rebuilds/resizes (`rebuild_50k_eager`, `resize_10k_eager`) where its retained node tree (`PaintKeep` + incremental layout diffing) avoids rebuilding unchanged subtrees. BloodUI is faster on `dashboard_table`, `realistic_ui`, `grid_13k` (both virtual and eager), virtualized lists, and point hit-testing, where its per-frame `Ui` arena and viewport culling incur less per-frame reconciliation overhead. Rune's virtualized list and grid fixtures (`rebuild_50k_virt`, `resize_10k_virt`, `dynamic_list_churn_virt`, `grid_13k_virt`) all use uniform fixed row/cell sizes (`ROW_H = 34.0` px for lists, `64x28` px for grid cells).
 - **Not comparable (excluded from geometric mean):**
   - `static_repaint`: Rune repaints an already-laid-out tree via `paint_rect_at_scale_into` without rebuilding or running layout, whereas BloodUI has no separate repaint-only pass and rebuilds, lays out, and paints all 48 cards each iteration.
-  - `editor_typing`, `micro_warm_shape`, `micro_cold_wrap`: Rune shapes text with full OpenType, bidi, script/font fallback, and a shaping cache, whereas BloodUI's `TextSystem` is a basic TrueType/ASCII subset with no OpenType, bidi, or font fallback (note that this simpler shaping also contributes to BloodUI's advantage in text-heavy end-to-end scenarios like `realistic_ui_font_zoom` and `realistic_ui_editor_scroll`).
+  - `realistic_ui_font_zoom`, `editor_typing`, `micro_warm_shape`, `micro_cold_wrap`: Rune shapes text with full OpenType, bidi, script/font fallback, and a shaping cache, whereas BloodUI's `TextSystem` is a basic TrueType/ASCII subset with no OpenType, bidi, or font fallback (note that this simpler shaping also contributes to BloodUI's advantage in text-heavy counted scenarios like `realistic_ui_editor_scroll`).
   - `micro_rewrap`: Rune's own `micro_rewrap` benchmark panics on this VM (`expected >= 416 uncached rebreaks, observed 44`), and BloodUI's line wrapping is ASCII-only greedy wrapping.
   - `micro_caret_move`: BloodUI has no grapheme/bidi/soft-wrap caret navigation engine equivalent to Rune's `TextEdit` caret movement (Rune median: 0.000030 ms).
   - `side_spring_split`: Rune-specific spring-physics split-pane animation benchmark; BloodUI has no built-in spring physics engine (Rune median: 1.217 ms).
-  - Virtualized list caveat: Rune's `virtual_rows` manages variable-height virtual slots across all 50k/10k/260 rows, while BloodUI's `rune_bench.blood` mounts a fixed visible window (40 rows for lists, 28 rows for the grid).
