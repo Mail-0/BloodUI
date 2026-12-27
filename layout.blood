@@ -79,7 +79,7 @@ pub struct LayoutStyle {
 pub struct LayoutId { pub value: u64 }
 
 @derive(Copy, Eq)
-pub enum LayoutError { MissingNode, InvalidChild, Cycle, DuplicateChild, AlreadyParented }
+pub enum LayoutError { MissingNode, InvalidChild, Cycle, DuplicateChild, AlreadyParented, ViewRequiresApp }
 
 @derive(Copy)
 priv struct MeasureCacheEntry {

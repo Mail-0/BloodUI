@@ -56,6 +56,7 @@ pub struct Window {
     priv hitboxes: Vec<Hitbox>
     priv pointer: Option<Point<Pixels>>
     priv hovered_hitboxes: Vec<HitboxId>
+    priv pressed: Option<HitboxId> = .None
     priv mouse_handlers: Map<ElementId, fn(mut App, MouseDispatch) -> bool>
     priv mouse_focus: Map<ElementId, FocusHandle>
     priv key_down_handler: Option<fn(mut App, KeyDownEvent, Option<FocusId>) -> bool>
@@ -217,7 +218,7 @@ pub fn Window.on_action(mut window: Window, handle: FocusHandle, move name: str,
 }
 
 pub fn Window.dispatch_action(window: Window, move name: str, mut app: App) -> ActionDispatch {
-    window.focus_map.dispatch_action(move name, mut app)
+    dispatch_focused_action(window.focus_map, move name, window.hitboxes, mut app)
 }
 
 pub fn Window.set_key_down_handler(mut window: Window, handler: Option<fn(mut App, KeyDownEvent, Option<FocusId>) -> bool>) {
@@ -225,6 +226,19 @@ pub fn Window.set_key_down_handler(mut window: Window, handler: Option<fn(mut Ap
 }
 
 pub fn Window.dispatch_key_down(mut window: Window, event: KeyDownEvent, mut app: App) -> KeyDispatch {
+    let focus_path = window.focus_map.path()
+    let i = focus_path.len()
+    while i > 0 {
+        i -= 1
+        for hitbox in window.hitboxes {
+            if hitbox.interaction.get_view(0) is .Some(interaction) &&
+                interaction.focus is .Some(handle) && handle.id == focus_path[i] &&
+                interaction.key_down is .Some(listener) && listener(mut app, event) {
+                window.pending_keys.clear()
+                return .Consumed
+            }
+        }
+    }
     if window.key_down_handler is .Some(handler) {
         if handler(mut app, event.clone(), window.focused()) {
             window.pending_keys.clear()
@@ -265,6 +279,10 @@ pub fn Window.set_mouse_focus(mut window: Window, move element: ElementId, handl
 
 pub fn Window.hovered_hitboxes(window: Window) -> view Vec<HitboxId> { window.hovered_hitboxes }
 
+priv fn interaction_state(window: Window) -> InteractionState {
+    InteractionState { pointer: window.pointer, pressed: window.pressed, focused: window.focused() }
+}
+
 pub fn Window.update_drag(window: Window, mut drag: DragDropState, position: Point<Pixels>) {
     drag.update(position, window.hitboxes)
 }
@@ -283,6 +301,11 @@ priv fn update_hovered(mut window: Window, position: Point<Pixels>) {
 }
 
 priv fn update_hitboxes(mut window: Window, hitboxes: Vec<Hitbox>) {
+    if window.pressed is .Some(id) {
+        if id.value >= hitboxes.len() || window.hitboxes[id.value].element_id != hitboxes[id.value].element_id {
+            window.pressed = .None
+        }
+    }
     window.hitboxes = hitboxes.clone()
     if window.pointer is .Some(position) { update_hovered(mut window, position) }
 }
@@ -291,12 +314,41 @@ pub fn Window.dispatch_mouse(mut window: Window, event: MouseEvent, mut app: App
     let position = event.position()
     window.pointer = .Some(position)
     update_hovered(mut window, position)
+    let pressed = window.pressed
+    if event is .Up(up) && up.button == .Left {
+        window.pressed = .None
+        window.invalidate()
+    }
     let result = MouseDispatch { event, target: .None }
     if window.hovered_hitboxes.is_empty() { return result }
     let id = window.hovered_hitboxes[0]
     let element = window.hitboxes[id.value].element_id.clone()
     result.target = .Some(id)
     result.element = element.clone()
+    for hovered in window.hovered_hitboxes {
+        if window.hitboxes[hovered.value].interaction.get_view(0) is .Some(interaction) {
+            let focus = interaction.focus
+            let on_down = interaction.mouse_down
+            let on_click = interaction.click
+            if event is .Down(down) {
+                if down.button == .Left {
+                    window.pressed = .Some(hovered)
+                    window.invalidate()
+                    if focus is .Some(handle) { let _ = window.focus(handle) }
+                }
+                if on_down is .Some(listener) { result.handled = listener(mut app, down) }
+            }
+            if event is .Up(up) && up.button == .Left && pressed == .Some(hovered) {
+                if on_click is .Some(listener) { result.handled = listener(mut app, up) }
+            }
+            if result.handled || down_or_click_target(event, focus, on_down, on_click) {
+                result.target = .Some(hovered)
+                result.element = window.hitboxes[hovered.value].element_id.clone()
+                return result
+            }
+            break
+        }
+    }
     if element is .Some(name) {
         if event is .Down(down) && down.button == .Left {
             if window.mouse_focus.lookup(name) is .Some(handle) { let _ = window.focus(handle) }
@@ -307,6 +359,17 @@ pub fn Window.dispatch_mouse(mut window: Window, event: MouseEvent, mut app: App
         }
     }
     result
+}
+
+priv fn down_or_click_target(
+    event: MouseEvent, focus: Option<FocusHandle>, on_down: Option<fn(mut App, MouseDownEvent) -> bool>,
+    on_click: Option<fn(mut App, MouseUpEvent) -> bool>
+) -> bool {
+    match event {
+        .Down(_) => focus.is_some() || on_down.is_some() || on_click.is_some()
+        .Up(_) => on_click.is_some()
+        _ => false
+    }
 }
 
 pub service PlatformHost {

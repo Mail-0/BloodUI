@@ -36,6 +36,11 @@ pub fn TestAppContext.render_window<E: IntoElement>(mut cx: TestAppContext, id: 
     cx.windows[id.value].render(move element)?
 }
 
+pub fn TestAppContext.render_window_with_app<E: IntoElement>(mut cx: TestAppContext, id: WindowId, move element: E) -> PaintFrame fails { WindowError, AppError, LayoutError, ElementError } {
+    if id.value >= cx.windows.len() { fail .MissingWindow }
+    cx.windows[id.value].render_with_app(move element, mut cx.app)?
+}
+
 pub fn TestAppContext.render_window_ui<E: IntoUi>(mut cx: TestAppContext, id: WindowId, build: fn(mut Ui) -> E) -> PaintFrame fails { WindowError, LayoutError, ElementError } {
     if id.value >= cx.windows.len() { fail .MissingWindow }
     cx.windows[id.value].render_ui(build)?

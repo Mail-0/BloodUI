@@ -105,6 +105,7 @@ pub enum AnchorCorner { TopLeft, TopRight, BottomLeft, BottomRight }
 priv struct AnchorPlacement {
     priv point: Point<Pixels>
     priv corner: AnchorCorner
+    priv offset: Point<Pixels> = Point { x: Pixels { value: 0.0 }, y: Pixels { value: 0.0 } }
 }
 
 pub struct Anchored {
@@ -112,8 +113,35 @@ pub struct Anchored {
     priv container: Div
 }
 
+pub fn anchored() -> Anchored {
+    Anchored {
+        placement: AnchorPlacement { point: point(px(0.0), px(0.0)), corner: .TopLeft },
+        container: div().absolute().overflow_hidden()
+    }
+}
+
+pub fn Anchored.anchor(move item: Anchored, corner: AnchorCorner) -> Anchored {
+    item.placement.corner = corner
+    item
+}
+
+pub fn Anchored.position(move item: Anchored, position: Point<Pixels>) -> Anchored {
+    item.placement.point = position
+    item
+}
+
+pub fn Anchored.offset(move item: Anchored, offset: Point<Pixels>) -> Anchored {
+    item.placement.offset = offset
+    item
+}
+
+pub fn Anchored.child<E: IntoElement>(move item: Anchored, move child: E) -> Anchored {
+    item.container = item.container.child(move child)
+    item
+}
+
 pub fn Anchored.new<E: IntoElement>(anchor: Point<Pixels>, corner: AnchorCorner, move child: E) -> Anchored {
-    Anchored { placement: AnchorPlacement { point: anchor, corner }, container: div().absolute().overflow_hidden().child(move child) }
+    anchored().position(anchor).anchor(corner).child(move child)
 }
 
 pub fn Anchored.new_ui<E: IntoUi>(anchor: Point<Pixels>, corner: AnchorCorner, move child: E, mut ui: Ui) -> Anchored {
@@ -131,13 +159,39 @@ priv fn anchor_bounds(anchor: AnchorPlacement, extent: Size<Pixels>, viewport: B
     let available_height = nonnegative_extent(viewport_extent.height.value)
     let width = std.num.min(nonnegative_extent(extent.width.value), available_width)
     let height = std.num.min(nonnegative_extent(extent.height.value), available_height)
-    let x = anchor.point.x.value - if anchor.corner == .TopRight || anchor.corner == .BottomRight { width } else { 0.0 }
-    let y = anchor.point.y.value - if anchor.corner == .BottomLeft || anchor.corner == .BottomRight { height } else { 0.0 }
+    let x = anchor.point.x.value + anchor.offset.x.value - if anchor.corner == .TopRight || anchor.corner == .BottomRight { width } else { 0.0 }
+    let y = anchor.point.y.value + anchor.offset.y.value - if anchor.corner == .BottomLeft || anchor.corner == .BottomRight { height } else { 0.0 }
     Bounds.new(
         point(px(std.num.clamp(x, origin.x.value, origin.x.value + (available_width - width))),
             px(std.num.clamp(y, origin.y.value, origin.y.value + (available_height - height)))),
         size(px(width), px(height))
     )
+}
+
+pub struct Deferred {
+    priv priority: i64 = 0
+    priv child: Vec<AnyElement>
+}
+
+pub fn deferred<E: IntoElement>(move child: E) -> Deferred {
+    Deferred { child: [IntoElement.into_element(move child)] }
+}
+
+pub fn Deferred.with_priority(move item: Deferred, priority: i64) -> Deferred {
+    item.priority = priority
+    item
+}
+
+impl IntoElement for Deferred {
+    fn into_element(move item: Self) -> AnyElement { .Deferred(move item) }
+}
+
+impl Styled for Deferred {
+    fn refine(move item: Self, move refinement: StyleRefinement) -> Self {
+        let child = item.child.pop() ?? .Div(div())
+        item.child = [child.refine(move refinement)]
+        item
+    }
 }
 
 @derive(Copy)
