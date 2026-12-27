@@ -7,51 +7,77 @@ const layout = `app/actors/<name>.blood     one Rivet actor per file
 app/routes/<name>.blood     one page per file, index is "/"
 app/middleware.blood        auth
 app/env.blood               server env schema
-app/db/migrations/*.sql     actor SQLite migrations`;
+app/db/migrations/*.sql     checksum-tracked actor SQLite migrations`;
 const actor = `namespace actors.counter
 
 @derive(std.Json)
-pub struct State { pub count: i64 }
+pub struct EventRow { pub delta: i64, pub total: i64 }
 
-pub fn init() -> State { State { count: 0 } }
+@derive(std.Json)
+pub struct State { pub count: i64, pub recent: Vec<EventRow> }
 
-pub fn handle(mut ctx: stack.Context<State>, action: str) -> bool {
+@derive(std.Json, Copy)
+pub enum Action {
+    Add { by: i64 }
+    LoadHistory { limit: i64 }
+}
+
+pub fn init() -> State { State { count: 0, recent: Vec.new() } }
+
+pub fn handle(mut ctx: stack.Context<State>, action: Action) -> Result<bool, stack.Yield> {
     match action {
-        "increment" => ctx.state.count += 1
-        _ => return false
+        .Add { by } => {
+            ctx.state.count += by
+            ctx.db.exec("INSERT INTO counter_events (delta, total, user) VALUES (?, ?, ?)",
+                vec!["$by", "$(ctx.state.count)", ctx.auth.user.clone()])
+            let _: actors.audit.State = ctx.actors.call(
+                "audit", ctx.key.clone(),
+                actors.audit.Action.Record { source_actor: "counter", source_key: ctx.key.clone(), summary: "add $by" }
+            )?
+        }
+        .LoadHistory { limit } => {
+            ctx.state.recent = ctx.db.query<EventRow>(
+                "SELECT delta, total FROM counter_events ORDER BY id DESC LIMIT ?",
+                vec!["$limit"]
+            )?
+        }
     }
-    true
+    .Ok(true)
 }`;
 const commands = `bun install
-bun run dev      # local Rivet engine and host on http://127.0.0.1:8787
-bun run build    # wasm bundles and the native binary
-bun run test     # Blood tests and end-to-end tests
-STACK_URL=http://127.0.0.1:8787 ./gen/native`;
+bun run dev            # local Rivet engine, host on http://127.0.0.1:8787, file watcher
+bun run check -- --json # structured JSON diagnostics across Blood and the host
+bun run build          # wasm bundles and the native binary
+bun run test           # Blood headless tests and Bun end-to-end tests
+STACK_URL=http://127.0.0.1:8787 STACK_ROUTE=/ ./gen/native`;
 ---
 <Base title="Blood Stack: full-stack framework for Bloodlang" description="File-based routes and actors, Rivet actors running Blood as wasm, and one BloodUI view on web and native.">
   <h1>Blood Stack</h1>
   <p>A full-stack framework for <a href="https://blood-lang.org">Bloodlang</a>. Write actors and routes in Blood, run the backend as wasm inside Rivet actors, and render the same BloodUI view on web and native. Source: <a href={repo}>github.com/Mail-0/blood-stack</a>.</p>
-  <p>It's at Phase 0: a working spike for local development, not a finished framework.</p>
+  <p>Phase 1 is live for local development: typed DB reads and checksum-tracked migrations, actor-to-actor calls, typed action payloads, multi-route web and native BloodUI, file watching in dev mode, and structured JSON diagnostics.</p>
 
   <h2>File-based app</h2>
   <Code code={layout} lang="text" theme="github-dark-default" />
 
   <h2>Actors are plain Blood</h2>
-  <p>An actor takes state and an action and returns new state. It compiles to wasm with no imports, and the host applies any database writes it asks for.</p>
+  <p>An actor takes state and a typed <code>Action</code> enum, and returns <code>Result&lt;bool, stack.Yield&gt;</code>. It compiles to wasm with no imports: reads (<code>ctx.db.query</code>) and cross-actor calls (<code>ctx.actors.call</code>) yield to the host for deterministic replay, and the host applies queued SQL writes after the handler finishes.</p>
   <Code code={actor} lang="rust" theme="github-dark-default" />
 
   <h2>One view, web and native</h2>
-  <p>A route exports <code>view(state)</code>, which returns a <code>bloodui.Div</code>. Native draws it in a BloodUI window. Web runs the same view as wasm and paints its rectangles and text on a canvas. Both talk to the same actor, and changes are pushed to live clients.</p>
+  <p>Each file in <code>app/routes/</code> exports <code>actor()</code>, <code>view(state)</code>, and <code>keymap(key) -&gt; Option&lt;Action&gt;</code>. Native renders the active route in a BloodUI window and follows <code>stack.navigate(mut app, "/audit")</code>. Web runs the same views as wasm on a canvas with browser history and reloads automatically when dev rebuilds.</p>
 
   <h2>Full-stack primitives</h2>
   <table>
     <thead><tr><th>Primitive</th><th>Today</th><th>Not yet</th></tr></thead>
     <tbody>
-      <tr><td>state</td><td>Durable per actor key, survives restarts</td><td></td></tr>
-      <tr><td>db</td><td>Parameterized writes to the actor's SQLite, with migrations</td><td>Reads, typed rows</td></tr>
+      <tr><td>state</td><td>Durable per actor key, survives restarts, pushed to live clients</td><td></td></tr>
+      <tr><td>actions</td><td>Typed <code>@derive(std.Json)</code> action enums across server, web, and native</td><td></td></tr>
+      <tr><td>db</td><td>Parameterized writes, typed reads (<code>ctx.db.query&lt;Row&gt;</code>), checksum-tracked SQL migrations</td><td>Compile-time SQL checking</td></tr>
       <tr><td>auth</td><td>One shared bearer token checked in middleware, anonymous if unset</td><td>Sessions, users, roles</td></tr>
       <tr><td>secrets and env</td><td>Declared keys, injected server side as strings</td><td>Secret store, other types</td></tr>
-      <tr><td>context</td><td><code>ctx.auth</code>, <code>ctx.env</code>, <code>ctx.key</code>, <code>ctx.state</code>, <code>ctx.db</code></td><td>Actor-to-actor calls</td></tr>
+      <tr><td>context</td><td><code>ctx.auth</code>, <code>ctx.env</code>, <code>ctx.key</code>, <code>ctx.state</code>, <code>ctx.db</code>, <code>ctx.actors</code> (cross-actor calls with cycle and depth limits)</td><td>Distributed actor transactions</td></tr>
+      <tr><td>routes</td><td>Multi-route web (<code>history.pushState</code>) and native (<code>stack.navigate</code>)</td><td>Dynamic path params</td></tr>
+      <tr><td>dev &amp; diagnostics</td><td>File watching with automatic rebuild/restart, structured JSON diagnostics across compiler, wasm, and host</td><td>Production deploy command</td></tr>
     </tbody>
   </table>
 
@@ -61,9 +87,9 @@ STACK_URL=http://127.0.0.1:8787 ./gen/native`;
 
   <h2>Current limits</h2>
   <ul>
-    <li>Local development only. There's no deploy command or file watching.</li>
-    <li>State and database writes aren't committed atomically.</li>
+    <li>Local development only. There's no production deploy command yet.</li>
+    <li>State and database writes aren't committed atomically across a crash.</li>
     <li>Web rendering has no accessibility, IME, images or resize.</li>
-    <li>Actions are strings with no payload.</li>
+    <li>Dynamic route parameters and compile-time SQL checking aren't implemented yet.</li>
   </ul>
 </Base>
