@@ -70,28 +70,28 @@ Both frameworks were measured on the same GPU-less Linux x86_64 VM (2 vCPUs, CPU
 | `micro_point_hit_all` | Rune -> BloodUI | 0.000103 (0.000101-0.000108) | 0.000053 (0.000050-0.000053) | 1.95x | Yes |
 | `editor_typing` | Rune -> BloodUI | 0.2181 (0.2175-0.3320) | 0.2670 (0.2576-0.2736) | 0.82x | No |
 | `micro_warm_shape` | Rune -> BloodUI | 0.000043 (0.000043-0.000047) | 0.001536 (0.001533-0.001552) | 0.03x | No |
-| `micro_cold_wrap` | Rune -> BloodUI | 0.0224 (0.0208-0.0234) | 0.0215 (0.0184-0.0323) | 1.04x | No |
-| `dashboard_table_30_refresh` | BloodUI -> Rune | 0.1511 (0.1312-0.1599) | 0.0779 (0.0775-0.0797) | 1.94x | Yes |
-| `dashboard_table_30_hover` | BloodUI -> Rune | 0.1743 (0.1570-0.1800) | 0.0783 (0.0749-0.0833) | 2.23x | Yes |
-| `dashboard_table_30_scroll` | BloodUI -> Rune | 1.2381 (1.1215-1.2925) | 0.0828 (0.0810-0.0875) | 14.96x | Yes |
-| `dashboard_table_300_refresh` | BloodUI -> Rune | 1.5261 (1.4626-1.6402) | 0.5268 (0.5159-0.5360) | 2.90x | Yes |
-| `dashboard_table_300_hover` | BloodUI -> Rune | 1.7285 (1.5407-2.0565) | 0.5875 (0.5148-0.8673) | 2.94x | Yes |
-| `dashboard_table_300_scroll` | BloodUI -> Rune | 6.0237 (5.8013-6.0765) | 0.5992 (0.5553-0.6315) | 10.05x | Yes |
-| `dashboard_table_3000_refresh` | BloodUI -> Rune | 34.9980 (20.8255-44.4082) | 4.9812 (4.7994-5.1517) | 7.03x | Yes |
-| `dashboard_table_3000_hover` | BloodUI -> Rune | 19.9935 (18.8049-20.6443) | 5.1161 (4.9176-5.4438) | 3.91x | Yes |
-| `dashboard_table_3000_scroll` | BloodUI -> Rune | 63.9473 (59.9411-74.1236) | 6.1477 (5.9025-6.2782) | 10.40x | Yes |
-| `dashboard_table_3000_click` | BloodUI -> Rune | 24.5179 (20.4189-36.7653) | 4.9336 (4.9095-5.3968) | 4.97x | Yes |
-| `realistic_ui_full_refresh` | BloodUI -> Rune | 0.4165 (0.3818-0.4679) | 0.2816 (0.2519-0.2900) | 1.48x | Yes |
-| `realistic_ui_cursor_blink` | BloodUI -> Rune | 0.4764 (0.4508-0.5399) | 0.1562 (0.1482-0.1597) | 3.05x | Yes |
-| `realistic_ui_typing` | BloodUI -> Rune | 0.7368 (0.6679-0.8186) | 0.1929 (0.1512-0.2121) | 3.82x | Yes |
-| `realistic_ui_editor_scroll` | BloodUI -> Rune | 2.4292 (2.2022-2.8436) | 0.2283 (0.2231-0.2650) | 10.64x | Yes |
-| `realistic_ui_project_panel_navigation` | BloodUI -> Rune | 0.2394 (0.2339-0.2670) | 0.0997 (0.0938-0.0997) | 2.40x | Yes |
-| `realistic_ui_agent_streaming` | BloodUI -> Rune | 0.9579 (0.9148-1.1232) | 0.1740 (0.1665-0.2429) | 5.50x | Yes |
-| `realistic_ui_hover` | BloodUI -> Rune | 0.2382 (0.2285-0.2577) | 0.0797 (0.0767-0.0843) | 2.99x | Yes |
-| `realistic_ui_window_resize` | BloodUI -> Rune | 2.3640 (2.2276-2.7287) | 0.2841 (0.2774-0.5894) | 8.32x | Yes |
-| `realistic_ui_font_zoom` | BloodUI -> Rune | 4.3640 (4.3478-6.3905) | 0.2548 (0.2508-0.2890) | 17.13x | No |
+| `micro_cold_wrap` | Rune -> BloodUI | 0.0224 (0.0208-0.0234) | 0.0060 (0.0058-0.0061) | 3.71x | No |
+| `dashboard_table_30_refresh` | BloodUI -> Rune | 0.1493 (0.1477-0.1551) | 0.0779 (0.0775-0.0797) | 1.92x | Yes |
+| `dashboard_table_30_hover` | BloodUI -> Rune | 0.2066 (0.1952-0.2106) | 0.0783 (0.0749-0.0833) | 2.64x | Yes |
+| `dashboard_table_30_scroll` | BloodUI -> Rune | 1.2794 (1.2394-1.2808) | 0.0828 (0.0810-0.0875) | 15.45x | Yes |
+| `dashboard_table_300_refresh` | BloodUI -> Rune | 1.5111 (1.4955-1.7837) | 0.5268 (0.5159-0.5360) | 2.87x | Yes |
+| `dashboard_table_300_hover` | BloodUI -> Rune | 1.6532 (1.5892-1.7936) | 0.5875 (0.5148-0.8673) | 2.81x | Yes |
+| `dashboard_table_300_scroll` | BloodUI -> Rune | 5.8801 (5.5810-6.3820) | 0.5992 (0.5553-0.6315) | 9.81x | Yes |
+| `dashboard_table_3000_refresh` | BloodUI -> Rune | 20.2967 (18.8620-22.3514) | 4.9812 (4.7994-5.1517) | 4.07x | Yes |
+| `dashboard_table_3000_hover` | BloodUI -> Rune | 21.4746 (21.2641-45.7618) | 5.1161 (4.9176-5.4438) | 4.20x | Yes |
+| `dashboard_table_3000_scroll` | BloodUI -> Rune | 65.3660 (62.8537-68.9834) | 6.1477 (5.9025-6.2782) | 10.63x | Yes |
+| `dashboard_table_3000_click` | BloodUI -> Rune | 22.7951 (20.3282-24.7129) | 4.9336 (4.9095-5.3968) | 4.62x | Yes |
+| `realistic_ui_full_refresh` | BloodUI -> Rune | 0.4413 (0.4128-0.4413) | 0.2816 (0.2519-0.2900) | 1.57x | Yes |
+| `realistic_ui_cursor_blink` | BloodUI -> Rune | 0.4980 (0.4580-0.5023) | 0.1562 (0.1482-0.1597) | 3.19x | Yes |
+| `realistic_ui_typing` | BloodUI -> Rune | 0.7407 (0.7108-0.7540) | 0.1929 (0.1512-0.2121) | 3.84x | Yes |
+| `realistic_ui_editor_scroll` | BloodUI -> Rune | 2.4115 (2.2618-2.4642) | 0.2283 (0.2231-0.2650) | 10.56x | Yes |
+| `realistic_ui_project_panel_navigation` | BloodUI -> Rune | 0.2571 (0.2313-0.2587) | 0.0997 (0.0938-0.0997) | 2.58x | Yes |
+| `realistic_ui_agent_streaming` | BloodUI -> Rune | 0.9493 (0.8997-0.9994) | 0.1740 (0.1665-0.2429) | 5.46x | Yes |
+| `realistic_ui_hover` | BloodUI -> Rune | 0.2552 (0.2526-0.2670) | 0.0797 (0.0767-0.0843) | 3.20x | Yes |
+| `realistic_ui_window_resize` | BloodUI -> Rune | 2.3609 (2.3025-2.5164) | 0.2841 (0.2774-0.5894) | 8.31x | Yes |
+| `realistic_ui_font_zoom` | BloodUI -> Rune | 4.4516 (4.2771-4.9942) | 0.2548 (0.2508-0.2890) | 17.47x | No |
 
-- **Geometric mean (27 comparable scenarios):** 3.40x faster for BloodUI overall (1.99x on the 9 Rune-originated scenarios, 4.45x on the 18 BloodUI-originated scenarios).
+- **Geometric mean (27 comparable scenarios):** 3.38x faster for BloodUI overall (1.99x on the 9 Rune-originated scenarios, 4.41x on the 18 BloodUI-originated scenarios).
 - **Architectural takeaways:** Rune is 1.6x-6.2x faster on large eager list rebuilds/resizes (`rebuild_50k_eager`, `resize_10k_eager`) where its retained node tree (`PaintKeep` + incremental layout diffing) avoids rebuilding unchanged subtrees. BloodUI is faster on `dashboard_table`, `realistic_ui`, `grid_13k` (both virtual and eager), virtualized lists, and point hit-testing, where its per-frame `Ui` arena and viewport culling incur less per-frame reconciliation overhead. Rune's virtualized list and grid fixtures (`rebuild_50k_virt`, `resize_10k_virt`, `dynamic_list_churn_virt`, `grid_13k_virt`) all use uniform fixed row/cell sizes (`ROW_H = 34.0` px for lists, `64x28` px for grid cells).
 - **Not comparable (excluded from geometric mean):**
   - `static_repaint`: Rune repaints an already-laid-out tree via `paint_rect_at_scale_into` without rebuilding or running layout, whereas BloodUI has no separate repaint-only pass and rebuilds, lays out, and paints all 48 cards each iteration.
