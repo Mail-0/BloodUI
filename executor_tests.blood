@@ -1,0 +1,245 @@
+namespace bloodui
+
+@derive(Copy)
+priv struct ExecutorCounter { count: u64 = 0 }
+impl Global for ExecutorCounter { fn key() -> str { "bloodui.executor.counter" } }
+
+priv fn increment_task(mut app: App) {
+    let _ = app.update_global<ExecutorCounter, ()> { counter, _ => counter.count += 1 } ?? ()
+}
+
+priv fn nested_task(mut app: App) {
+    let next = app.spawn(increment_task)
+    next.detach()
+}
+
+priv struct OwnedForeground { value: str }
+impl ForegroundJobState for OwnedForeground {
+    fn run(move job: OwnedForeground, mut app: App) {
+        let _ = app.update_global<ExecutorCounter, ()> { counter, _ => counter.count += job.value.len() } ?? ()
+    }
+}
+
+test "foreground owned state runs or is discarded on cancellation and close" {
+    let cx = TestAppContext.new()
+    errdefer cx.close()
+    cx.app.set_global(ExecutorCounter {})?
+    let task = cx.spawn_with(OwnedForeground { value: "owned state" })
+    defer task.detach()
+    let cancelled = cx.spawn_with(OwnedForeground { value: "cancel this owned payload before polling" })
+    cancelled.cancel()
+    assert cx.run_until_parked() == 1
+    assert task.is_ready()
+    assert cx.app.get_global<ExecutorCounter>()?.count == 11
+    let unfinished = cx.spawn_with(OwnedForeground { value: "discard this owned payload on close" })
+    cx.close()
+    assert unfinished.is_cancelled()
+    assert unfinished.join().is_none()
+}
+
+test "foreground jobs run at frame boundaries and can enqueue more work" {
+    let cx = TestAppContext.new()
+    defer cx.close()
+    cx.app.set_global(ExecutorCounter {})?
+    let entity = cx.app.new_entity(1u64)?
+    let through_context = cx.app.update_entity(entity) { _, ctx => ctx.spawn(increment_task) }?
+    defer through_context.detach()
+    let cancelled = cx.spawn(increment_task)
+    cancelled.cancel()
+    let detached = cx.spawn(nested_task)
+    detached.detach()
+    assert cx.app.foreground_executor().pending_count() == 2
+    assert !through_context.is_ready()
+    assert (cx.run_until_parked() == 3)
+    assert through_context.is_ready()
+    assert through_context.try_take().is_some()
+    assert through_context.try_take().is_none()
+    assert cx.app.get_global<ExecutorCounter>()?.count == 2
+    assert cx.run_until_parked() == 0
+}
+
+test "foreground timers only resolve once virtual time reaches their deadline" {
+    let cx = TestAppContext.new()
+    defer cx.close()
+    let delayed = cx.timer(timer(10))
+    defer delayed.detach()
+    let zero = cx.app.timer(timer(0))
+    defer zero.detach()
+    let cancelled = cx.timer(timer(100))
+    cancelled.cancel()
+    assert cx.run_until_parked() == 1
+    assert zero.is_ready()
+    assert cx.advance_clock(9) == 0
+    assert !delayed.wait_timeout(0)
+    assert cx.advance_clock(1) == 1
+    assert delayed.is_ready()
+    assert cx.app.foreground_executor().pending_count() == 0
+}
+
+priv struct DoubleJob { input: str }
+impl BackgroundJob<str> for DoubleJob {
+    fn run(move job: DoubleJob) -> str { "${job.input} ${job.input}" }
+}
+
+@derive(Copy)
+priv struct ThreadIdJob {}
+impl BackgroundJob<u64> for ThreadIdJob {
+    fn run(move _job: ThreadIdJob) -> u64 { std.perf.thread_id() }
+}
+
+@derive(Copy)
+priv struct GatedJob {
+    entered: u64
+    gate: u64
+}
+impl BackgroundJob<u64> for GatedJob {
+    fn run(move job: GatedJob) -> u64 {
+        let GatedJob { entered, gate } = move job
+        test_notify(entered)
+        while !test_flag(gate) {}
+        42
+    }
+}
+
+@derive(Copy)
+priv struct SignalJob { signal: u64 }
+impl BackgroundJob<()> for SignalJob {
+    fn run(move job: SignalJob) { test_notify(job.signal) }
+}
+
+priv fn test_notify(raw: u64) {
+    while std.hot.try_with_box<std.sync.WaitFlag, ()>(raw, std.sync.WaitFlag.notify_all).is_none() {}
+}
+
+priv fn test_flag(raw: u64) -> bool {
+    std.hot.try_with_box<std.sync.WaitFlag, bool>(raw, std.sync.WaitFlag.is_set) ?? false
+}
+
+priv fn test_drop_flag(raw: u64) {
+    let flag = std.hot.box_into_inner<std.sync.WaitFlag>(raw)
+    flag.close()
+}
+
+test "background concurrency limit queues jobs and skips cancelled work" {
+    provide { std.sys.Threads.Live, ExecutorWindowWake } {
+        let wakeup = WakeupHandle.headless()
+        defer wakeup.close()
+        let bg = BackgroundExecutor.new(1)
+        bg.set_wakeup_handle(wakeup)
+        let entered = std.hot.box_new_shared(std.sync.WaitFlag.new())
+        defer test_drop_flag(entered)
+        let gate = std.hot.box_new_shared(std.sync.WaitFlag.new())
+        defer test_drop_flag(gate)
+        let running = bg.spawn<u64, GatedJob>(GatedJob { entered, gate })
+        defer running.detach()
+        while !test_flag(entered) {}
+        let cancelled_signal = std.hot.box_new_shared(std.sync.WaitFlag.new())
+        defer test_drop_flag(cancelled_signal)
+        let cancelled = bg.spawn<(), SignalJob>(SignalJob { signal: cancelled_signal })
+        cancelled.cancel()
+        let queued = bg.spawn<str, DoubleJob>(DoubleJob { input: "owned payload" })
+        assert !queued.wait_timeout(1000000)
+        test_notify(gate)
+        assert queued.join() == .Some("owned payload owned payload")
+        assert running.try_take() == .Some(42)
+        assert wakeup.wait_timeout(2000000000)
+        bg.close()
+        assert !test_flag(cancelled_signal)
+    }
+}
+
+test "background tasks spawned through entity context and test app finish off thread" {
+    provide { std.sys.Threads.Live, ExecutorWindowWake } {
+        let cx = TestAppContext.new()
+        defer cx.close()
+        let entity = cx.app.new_entity(0u64)?
+        let task = cx.app.update_entity(entity) { _, context =>
+            context.background_spawn<u64, str, DoubleJob>(DoubleJob { input: "context" })
+        }?
+        assert task.join() == .Some("context context")
+        let task = cx.background_spawn<str, DoubleJob>(DoubleJob { input: "headless" })
+        assert task.join() == .Some("headless headless")
+        let worker = cx.background_spawn<u64, ThreadIdJob>(ThreadIdJob {})
+        let .Some(id) = worker.join() else { assert false; return }
+        assert id != std.perf.thread_id()
+    }
+}
+
+test "detached background work runs and real timers wake after delay" {
+    provide { std.sys.Threads.Live, ExecutorWindowWake, std.sys.Clock.Live } {
+        let wakeup = WakeupHandle.headless()
+        defer wakeup.close()
+        let bg = BackgroundExecutor.new(2)
+        bg.set_wakeup_handle(wakeup)
+        let signal = std.hot.box_new_shared(std.sync.WaitFlag.new())
+        defer test_drop_flag(signal)
+        let detached = bg.spawn<(), SignalJob>(SignalJob { signal })
+        detached.detach()
+        let before = std.sys.Clock.now()
+        let alarm = bg.timer(timer(10))
+        assert alarm.join().is_some()
+        assert std.sys.Clock.now() - before >= 10000000
+        let unfinished = bg.timer(timer(60000))
+        bg.close()
+        assert test_flag(signal)
+        assert unfinished.is_cancelled()
+        assert unfinished.join().is_none()
+        assert wakeup.wake_count() == 2
+    }
+}
+
+test "headless wakeup resets without losing its cumulative count" {
+    let wakeup = WakeupHandle.headless()
+    defer wakeup.close()
+    let shared = wakeup.share()
+    defer shared.close()
+    assert !wakeup.wait_timeout(0)
+    assert !wakeup.take_woken()
+    shared.wake()
+    shared.wake()
+    assert wakeup.wait_timeout(0)
+    assert wakeup.take_woken()
+    assert !wakeup.wait_timeout(1000)
+    assert wakeup.wake_count() == 2
+}
+
+test "native event dispatch consumes tick events and polling invalidates on shared wakeups" {
+    provide { ui.WindowHost } {
+        let bounds = Bounds.new(point(px(0.0), px(0.0)), size(px(64.0), px(64.0)))
+        let window = Window.new(WindowId { value: 1 }, WindowOptions { bounds: .Windowed { bounds }, title: "executor test" })?
+        let native = NativeWindow { handle: 0, wakeup: WakeupHandle.headless(), window, pointer: point(px(0.0), px(0.0)) }
+        defer {
+            match move native.close() {
+                .Ok(_) => {},
+                .Err(window) => {
+                    let NativeWindow { wakeup, .. } = move window
+                    wakeup.close()
+                    assert false
+                }
+            }
+        }
+        let wakeup = native.wakeup_handle()
+        defer wakeup.close()
+        assert native.window.refresh()
+        assert native.poll_events(0).is_empty()
+        assert !native.window.is_dirty()
+        let tick = ui.engine.HostEvent { kind: ui.engine.EV_TICK, mods: 0, a: 0, b: 0, t_ns: 0 }
+        assert dispatch_native_events(mut native, [tick]).is_empty()
+        assert native.window.refresh()
+        wakeup.wake()
+        let _ = native.poll_events(0)
+        assert native.window.is_dirty()
+    }
+}
+
+test "background thread creation failure resolves the handle as cancelled" {
+    provide { std.sys.Threads.Denied, ExecutorWindowWake } {
+        let bg = BackgroundExecutor.new()
+        defer bg.close()
+        let task = bg.spawn<str, DoubleJob>(DoubleJob { input: "never run" })
+        assert task.is_cancelled()
+        assert !task.is_ready()
+        assert task.wait_timeout(0)
+        assert task.join().is_none()
+    }
+}

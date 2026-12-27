@@ -59,6 +59,10 @@ pub linear struct App {
     priv pending: Vec<Effect>
     priv depth: u64
     priv flushing: bool
+    priv foreground: ForegroundExecutor
+    priv background: Option<BackgroundExecutor> = .None
+    priv wakeup: Option<WakeupHandle> = .None
+    priv draining_tasks: bool = false
 }
 
 pub linear struct Context<T> {
@@ -76,6 +80,20 @@ pub fn Context.emit<T, E: std.Storable>(mut cx: Context<T>, move event: E) -> ()
     cx.app.emit(cx.entity, move event)?
 }
 
+pub fn Context.spawn<T>(mut cx: Context<T>, run: fn(mut App) -> ()) -> Task<()> {
+    cx.app.spawn(run)
+}
+
+pub fn Context.spawn_with<T, S: ForegroundJobState + std.Storable>(mut cx: Context<T>, move state: S) -> Task<()> {
+    cx.app.spawn_with(move state)
+}
+
+pub fn Context.background_spawn<E, T: std.Portable + std.Storable, J: BackgroundJob<T> + std.Portable>(
+    mut cx: Context<E>, move job: J,
+) -> Task<T> needs { std.sys.Threads, ExecutorWindowWake } {
+    cx.app.background_spawn<T, J>(move job)
+}
+
 priv fn empty_app(owner: u64) -> App {
     App {
         owner,
@@ -87,6 +105,7 @@ priv fn empty_app(owner: u64) -> App {
         pending: [],
         depth: 0,
         flushing: false,
+        foreground: ForegroundExecutor.new(),
     }
 }
 
@@ -95,7 +114,10 @@ pub fn App.new() -> App {
 }
 
 pub fn App.close(move app: App) {
-    let App { owner, entities, globals, pending, .. } = move app
+    let App { owner, entities, globals, pending, foreground, background, wakeup, .. } = move app
+    foreground.close()
+    if move background is .Some(executor) { executor.close() }
+    release_wakeup(move wakeup)
     for slot in entities {
         if slot.value is .Some(value) { release_value(value) }
     }
@@ -104,6 +126,64 @@ pub fn App.close(move app: App) {
     }
     globals.for_each { _, slot => release_value(slot.value) }
     if owner != 0 { std.hot.box_drop<()>(owner) }
+}
+
+pub fn App.foreground_executor(app: App) -> view ForegroundExecutor {
+    app.foreground
+}
+
+pub fn App.set_wakeup_handle(mut app: App, wakeup: WakeupHandle) {
+    app.foreground.set_wakeup_handle(wakeup)
+    if app.background is .Some(background) { background.set_wakeup_handle(wakeup) }
+    release_wakeup(std.mem.replace(mut app.wakeup, .Some(wakeup.share())))
+}
+
+pub fn App.spawn(mut app: App, run: fn(mut App) -> ()) -> Task<()> {
+    app.foreground.spawn(run)
+}
+
+pub fn App.spawn_with<S: ForegroundJobState + std.Storable>(mut app: App, move state: S) -> Task<()> {
+    app.foreground.spawn_with(move state)
+}
+
+pub fn App.timer(mut app: App, delay: Timer) -> Task<()> {
+    app.foreground.timer(delay)
+}
+
+pub fn App.background_spawn<T: std.Portable + std.Storable, J: BackgroundJob<T> + std.Portable>(
+    mut app: App, move job: J,
+) -> Task<T> needs { std.sys.Threads, ExecutorWindowWake } {
+    let background = match move std.mem.replace(mut app.background, .None) {
+        .Some(executor) => move executor,
+        .None => {
+            let executor = BackgroundExecutor.new()
+            if app.wakeup is .Some(wakeup) { executor.set_wakeup_handle(wakeup) }
+            move executor
+        }
+    }
+    let task = background.spawn<T, J>(move job)
+    let previous = std.mem.replace(mut app.background, .Some(move background))
+    if move previous is .Some(executor) { executor.close() }
+    move task
+}
+
+pub fn App.run_until_parked(mut app: App) -> u64 {
+    if app.depth != 0 || app.draining_tasks { return 0 }
+    app.draining_tasks = true
+    defer { app.draining_tasks = false }
+    let completed: u64 = 0
+    loop {
+        let ready = take_ready(mut app.foreground)
+        let count = run_foreground(move ready, mut app)
+        completed += count
+        if count == 0 { break }
+    }
+    completed
+}
+
+pub fn App.advance_clock(mut app: App, duration_ms: u64) -> u64 {
+    app.foreground.advance_clock(duration_ms)
+    app.run_until_parked()
 }
 
 priv fn app_has_entity(app: App, id: EntityId) -> bool {
@@ -168,7 +248,7 @@ pub fn App.update<R>(mut app: App, f: (mut App) -> R fails E) -> R fails E {
     f(mut app)?
 }
 
-pub fn App.update_entity<T: std.Storable, R>(
+pub fn App.update_entity<T: std.Storable, R: ?Discard>(
     mut app: App,
     entity: Entity<T>,
     f: (mut T, mut Context<T>) -> R fails E
