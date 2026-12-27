@@ -330,6 +330,9 @@ pub fn Window.dispatch_mouse(mut window: Window, event: MouseEvent, mut app: App
             let focus = interaction.focus
             let on_down = interaction.mouse_down
             let on_click = interaction.click
+            if !down_or_click_target(event, focus, on_down, on_click) && interaction.active_style.is_empty() {
+                continue
+            }
             if event is .Down(down) {
                 if down.button == .Left {
                     window.pressed = .Some(hovered)
@@ -346,7 +349,7 @@ pub fn Window.dispatch_mouse(mut window: Window, event: MouseEvent, mut app: App
                 result.element = window.hitboxes[hovered.value].element_id.clone()
                 return result
             }
-            break
+            if event is .Down(_) { break }
         }
     }
     if element is .Some(name) {
@@ -366,8 +369,8 @@ priv fn down_or_click_target(
     on_click: Option<fn(mut App, MouseUpEvent) -> bool>
 ) -> bool {
     match event {
-        .Down(_) => focus.is_some() || on_down.is_some() || on_click.is_some()
-        .Up(_) => on_click.is_some()
+        .Down(down) => on_down.is_some() || (down.button == .Left && (focus.is_some() || on_click.is_some()))
+        .Up(up) => up.button == .Left && on_click.is_some()
         _ => false
     }
 }

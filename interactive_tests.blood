@@ -86,3 +86,18 @@ test "styled spacing radius and conditional builders compose without calling fal
     assert root.style.layout.box_size.width == .Px(40.0)
     assert root.style.corner_radius == px(8.0) && root.style.background == .Some(rgb(0x445566))
 }
+
+test "hover-only child does not intercept its parent's click" {
+    let app = App.new()
+    defer app.close()
+    app.set_global(ElementEvents {})?
+    let window = Window.new(WindowId { value: 0 }, window_options(100.0, 100.0))?
+    let frame = window.render(div().id(ElementId.new("parent")).on_click(element_click)
+        .child(div().size(.Px(30.0), .Px(30.0)).hover { move style => style.bg(rgb(0xFFFFFF)) }))?
+    assert frame.hitboxes.len() == 2
+    let position = point(px(5.0), px(5.0))
+    let _ = window.dispatch_mouse(.Down(MouseDownEvent { position, button: .Left }), mut app)
+    let up = window.dispatch_mouse(.Up(MouseUpEvent { position, button: .Left }), mut app)
+    assert up.handled && up.element == .Some(ElementId.new("parent"))
+    assert app.get_global<ElementEvents>()?.clicks == 1
+}
