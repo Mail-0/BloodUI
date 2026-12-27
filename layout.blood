@@ -608,14 +608,16 @@ pub fn LayoutTree.set_style(mut tree: LayoutTree, id: LayoutId, move style: Layo
 pub fn LayoutTree.bounds(tree: LayoutTree, id: LayoutId) -> Option<Bounds<Pixels>> {
     if id.value >= tree.nodes.len() { return .None }
     if tree.fast_reuse {
-        if tree.cur_cache[id.value].has_computed { .Some(tree.cur_cache[id.value].computed) } else { .None }
+        if id.value < tree.cur_cache_len && tree.cur_cache[id.value].has_computed { .Some(tree.cur_cache[id.value].computed) } else { .None }
     } else {
         if tree.nodes[id.value].has_computed { .Some(tree.nodes[id.value].computed) } else { .None }
     }
 }
 
 priv fn layout_border(tree: LayoutTree, id: LayoutId) -> Edges<f32> {
-    if tree.fast_reuse { tree.cur_cache[id.value].computed_border } else { tree.nodes[id.value].computed_border }
+    if tree.fast_reuse {
+        if id.value < tree.cur_cache_len { tree.cur_cache[id.value].computed_border } else { Edges.all(0.0) }
+    } else { tree.nodes[id.value].computed_border }
 }
 
 pub fn LayoutTree.compute_layout(mut tree: LayoutTree, root: LayoutId, available: Size<AvailableSpace>) -> Bounds<Pixels> fails { LayoutError } {
@@ -641,6 +643,8 @@ pub fn LayoutTree.compute_layout(mut tree: LayoutTree, root: LayoutId, available
         let swapped = std.mem.take(mut tree.prev_cache)
         tree.cur_cache = move swapped
         tree.cur_cache_len = node_count
+        tree.prev_valid = false
+        tree.prev_cache_len = 0
         tree.has_computed = true
         tree.fast_reuse = true
         tree.cur_rem_size = tree.rem_size
@@ -668,7 +672,10 @@ pub fn LayoutTree.compute_layout(mut tree: LayoutTree, root: LayoutId, available
         tree.cur_cache.reserve(node_count - tree.cur_cache.len())
         while tree.cur_cache.len() < node_count { tree.cur_cache.push(empty_prev_cache()) }
     }
-    for i in 0..node_count { tree.cur_cache[i].valid = false }
+    for i in 0..node_count {
+        tree.cur_cache[i].valid = false
+        tree.cur_cache[i].has_computed = false
+    }
     let scratch = std.mem.replace(mut tree.scratch, LayoutScratch {})
     scratch.items.clear()
     scratch.lines.clear()
