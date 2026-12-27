@@ -83,15 +83,24 @@ blood test`;
   <p>The <a href={`${repo}/gpui_conformance_tests.blood`}>conformance suite</a> ports GPUI example flows: hello world and counter, fitted images and SVGs, virtualized scrolling, grapheme editing and IME, drops, async updates, and multi-window input. It also exercises native frame compilation and event translation with a synthetic handle, without opening a desktop surface. Run the focused suite or all BloodUI tests from the repository root:</p>
   <Code code={conformance} lang="sh" theme="github-dark-default" />
   <p>This matrix describes Bloodlang behavior and the <a href={pinnedUi}>pinned upstream <code>pkg/ui</code> host</a>, not the Rust crate's API coverage.</p>
-  <table>
-    <thead><tr><th scope="col">Area</th><th scope="col">What works</th><th scope="col">Differences and limits</th></tr></thead>
-    <tbody>
-      <tr><th scope="row">Views and layout</th><td>Entities, render traits, style builders, Flexbox, basic Grid, and overlays.</td><td>Equivalent Bloodlang APIs; not source-compatible with Rust.</td></tr>
-      <tr><th scope="row">Elements and input</th><td>Variable and uniform lists, images and SVGs, hit-tested pointer input, focus, and key actions.</td><td>Headless images use explicit sprite registration instead of GPUI's asset source API.</td></tr>
-      <tr><th scope="row">Async</th><td>Foreground jobs, background tasks, wakeups, and deterministic headless timers.</td><td>Drive timer readiness in tests and trigger redraw when needed.</td></tr>
-      <tr><th scope="row">Text</th><td>OpenType shaping, bidi layout, grapheme editing, and headless IME.</td><td>Native IME requires macOS or Wayland with text-input-v3; not X11.</td></tr>
-      <tr><th scope="row">Drops and menus</th><td>Internal drags, synthetic file drops, menu models, and synthetic menu action routing.</td><td>Not GPUI's drag callback API. Upstream does not deliver native file drops, install native menus, or display native context menus.</td></tr>
-      <tr><th scope="row">Native windows</th><td>Window routing, frame presentation, clipboard, and macOS accessibility tree updates and announcements.</td><td>No Linux accessibility export. Synthetic native tests do not validate live OS behavior.</td></tr>
-    </tbody>
-  </table>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th scope="col">Area</th><th scope="col">What works</th><th scope="col">Differences and limits</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Views and layout</th><td>Entities, render traits, style builders, Flexbox, basic Grid, and overlays.</td><td>Equivalent Bloodlang APIs; not source-compatible with Rust.</td></tr>
+        <tr><th scope="row">Elements and input</th><td>Variable and uniform lists, images and SVGs, hit-tested pointer input, focus, and key actions.</td><td>Headless images use explicit sprite registration instead of GPUI's asset source API.</td></tr>
+        <tr><th scope="row">Async</th><td>Foreground jobs, background tasks, wakeups, and deterministic headless timers.</td><td>Drive timer readiness in tests and trigger redraw when needed.</td></tr>
+        <tr><th scope="row">Text</th><td>OpenType shaping, bidi layout, grapheme editing, and headless IME.</td><td>Native IME requires macOS or Wayland with text-input-v3; not X11.</td></tr>
+        <tr><th scope="row">Drops and menus</th><td>Internal drags, synthetic file drops, menu models, and synthetic menu action routing.</td><td>Not GPUI's drag callback API. Upstream does not deliver native file drops, install native menus, or display native context menus.</td></tr>
+        <tr><th scope="row">Native windows</th><td>Window routing, frame presentation, clipboard, and macOS accessibility tree updates and announcements.</td><td>No Linux accessibility export. Synthetic native tests do not validate live OS behavior.</td></tr>
+      </tbody>
+    </table>
+  </div>
 </Base>
+
+<style>
+  .table-wrap {
+    overflow-x: auto;
+    max-width: 100%;
+  }
+</style>
