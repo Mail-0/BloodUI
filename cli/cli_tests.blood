@@ -24,6 +24,7 @@ test "item addresses resolve names, scoped names, urls and paths" {
 test "namespace rewrite renames the declaration and qualified references" {
     let rewritten = rewrite_namespace("namespace bloodui.kit\n\npub fn a() -> u64 { bloodui.kit.b() }\n", "app.ui")
     assert rewritten == "namespace app.ui\n\npub fn a() -> u64 { app.ui.b() }\n"
+    assert rewrite_namespace("namespace bloodui.kit;\n", "app.ui") == "namespace app.ui;\n"
     assert rewrite_namespace("namespace bloodui.kitchen\n", "app.ui") == "namespace bloodui.kitchen\n"
 }
 

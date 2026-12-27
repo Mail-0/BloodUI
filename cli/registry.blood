@@ -87,7 +87,13 @@ pub fn rewrite_namespace(content: str, target_ns: str) -> str {
     for line in qualified.split("\n") {
         if !first { out.push("\n") }
         first = false
-        if line == "namespace ${source}" { out.push("namespace ${target_ns}") } else { out.push(line) }
+        if line == "namespace ${source}" {
+            out.push("namespace ${target_ns}")
+        } else if line == "namespace ${source};" {
+            out.push("namespace ${target_ns};")
+        } else {
+            out.push(line)
+        }
     }
     out
 }
