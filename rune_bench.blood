@@ -612,10 +612,6 @@ pub fn rune_micro_warm_shape_once(mut system: TextSystem) -> u64 {
     system.wrap_line(RUNE_PARAGRAPH, px(14.0), runs, px(960.0)).line_count()
 }
 
-pub fn rune_micro_cold_wrap_corpus(count: u64) -> Vec<str> {
-    let corpus: Vec<str> = Vec.with_capacity<str>(count)
-    for i in 0..count {
-        corpus.push("[${pad5(i)}] $RUNE_PARAGRAPH")
-    }
-    corpus
+pub fn rune_micro_cold_wrap_line(index: u64) -> str {
+    "[${pad5(index)}] $RUNE_PARAGRAPH"
 }
