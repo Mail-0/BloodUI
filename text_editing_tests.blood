@@ -113,6 +113,15 @@ test "line selection rects follow visual order for LTR RTL and disjoint mixed bi
     assert mixed.selection_rects(TextRange { start: 0, end: 90 }, px(24.0)) == [editing_rect(0.0, 0.0, 60.0, 24.0)]
 }
 
+test "wrapped hit testing uses only the outer edges of a multi-glyph grapheme" {
+    let system = TextSystem.new()
+    let line = system.shape_line("a🇺🇸", px(20.0), [])
+    let wrapped = WrappedLine { line, wrap_boundaries: [1] }
+    let height = px(24.0)
+    assert wrapped.closest_index_for_position(point(px(9.0), px(25.0)), height) == 1
+    assert wrapped.closest_index_for_position(point(px(11.0), px(25.0)), height) == 9
+}
+
 test "wrapped selection and caret use row-local coordinates and grapheme boundaries" {
     let system = TextSystem.new()
     let wrapped = system.wrap_line("abcdef", px(20.0), [], px(20.0))

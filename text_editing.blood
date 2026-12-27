@@ -186,6 +186,8 @@ priv fn lower_boundary(boundaries: Vec<u64>, index: u64) -> u64 {
 priv fn caret_cells(line: ShapedLine) -> Vec<CaretCell> {
     let out: Vec<CaretCell> = []
     let boundaries = grapheme_boundaries(line.text)
+    let cell_indices = Vec.with_capacity<u64>(boundaries.len())
+    for _ in boundaries { cell_indices.push(std.u64.MAX) }
     for run in line.runs {
         for glyph in run.glyphs {
             if glyph.advance.value <= 0.0 || glyph.index >= line.text.len() { continue }
@@ -197,10 +199,17 @@ priv fn caret_cells(line: ShapedLine) -> Vec<CaretCell> {
             for i in 0..end - start {
                 let logical = if run.direction == .Rtl { end - 1 - i } else { start + i }
                 let left = glyph.position.x.value + i.to_f32() * width
-                out.push(CaretCell {
-                    start: boundaries[logical], end: boundaries[logical + 1], left,
-                    right: left + width, direction: run.direction
-                })
+                let existing = cell_indices[logical]
+                if existing == std.u64.MAX {
+                    cell_indices[logical] = out.len()
+                    out.push(CaretCell {
+                        start: boundaries[logical], end: boundaries[logical + 1], left,
+                        right: left + width, direction: run.direction
+                    })
+                } else {
+                    out[existing].left = std.num.min(out[existing].left, left)
+                    out[existing].right = std.num.max(out[existing].right, left + width)
+                }
             }
         }
     }
