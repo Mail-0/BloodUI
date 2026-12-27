@@ -31,8 +31,16 @@ pub fn InputState.handle_key(mut state: InputState, event: bloodui.KeyDownEvent)
     let key = event.keystroke.key
     if key == "backspace" { return state.backspace() }
     if key == "space" { state.insert(" "); return true }
-    if key.len() == 1 {
-        let b = key.byte(0)
+    let text_opt: Option<str> = if event.keystroke.key_char is .Some(ch) && !ch.is_empty() {
+        .Some(ch.clone())
+    } else if key.len() == 1 {
+        .Some(key.clone())
+    } else {
+        .None
+    }
+    let .Some(ch) = move text_opt else { return false }
+    if ch.len() == 1 {
+        let b = ch.byte(0)
         if event.keystroke.modifiers.shift && b >= 0x61 && b <= 0x7A {
             let buf = std.bytes.Bytes.with_capacity(1)
             buf.push_byte(b - 0x20)
@@ -41,10 +49,9 @@ pub fn InputState.handle_key(mut state: InputState, event: bloodui.KeyDownEvent)
                 return true
             }
         }
-        state.insert(key)
-        return true
     }
-    false
+    state.insert(ch)
+    true
 }
 
 pub struct Input {

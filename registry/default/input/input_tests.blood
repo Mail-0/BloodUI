@@ -30,12 +30,12 @@ test "input state handles typing, space, and backspace" {
     let state = InputState.new("")
     let a = bloodui.KeyDownEvent { keystroke: bloodui.Keystroke.parse("shift-a")? }
     let space = bloodui.KeyDownEvent { keystroke: bloodui.Keystroke.parse("space")? }
-    let b = bloodui.KeyDownEvent { keystroke: bloodui.Keystroke.parse("b")? }
+    let accented = bloodui.KeyDownEvent { keystroke: bloodui.Keystroke.parse("é")? }
     let back = bloodui.KeyDownEvent { keystroke: bloodui.Keystroke.parse("backspace")? }
     assert state.handle_key(a)
     assert state.handle_key(space)
-    assert state.handle_key(b)
-    assert state.value == "A b"
+    assert state.handle_key(accented)
+    assert state.value == "A é"
     assert state.handle_key(back)
     assert state.value == "A "
     state.clear()
