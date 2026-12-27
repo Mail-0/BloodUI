@@ -70,6 +70,10 @@ pub fn base_name(path: str) -> str {
     "${path[start..path.len()]}"
 }
 
+pub fn is_contained(target: str) -> bool {
+    !(target.is_empty() || target.starts_with("/") || target.contains("\\") || target == ".." || target.starts_with("../") || target.contains("/../") || target.ends_with("/.."))
+}
+
 pub fn install_target(config: Config, target: str) -> str {
     if target.starts_with("ui/") { return std.path.join(config.dir, "${target[3..target.len()]}") }
     target.clone()
@@ -135,6 +139,7 @@ pub fn RegistryItem.parse(text: str, address: str) -> RegistryItem fails { CliEr
                 let path = str_at(file, "path")
                 let target = str_at(file, "target")
                 let resolved = if target.is_empty() { "ui/${base_name(path)}" } else { target }
+                if !is_contained(resolved) { fail CliError { message: "${address} wants to write outside the project: ${resolved}" } }
                 item.files.push(RegistryFile { path, target: resolved, content: str_at(file, "content") })
             }
             i += 1

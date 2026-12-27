@@ -43,6 +43,15 @@ test "install targets map ui/ into the configured dir" {
     assert base_name("c.blood") == "c.blood"
 }
 
+test "registry targets must stay inside the project" {
+    assert is_contained("ui/theme.blood")
+    assert !is_contained("../outside.blood")
+    assert !is_contained("ui/../../outside.blood")
+    assert !is_contained("/etc/passwd")
+    let escaping = try RegistryItem.parse("{\"name\":\"x\",\"files\":[{\"path\":\"x.blood\",\"target\":\"../x.blood\",\"content\":\"\"}]}", "x.json")
+    assert escaping.is_err()
+}
+
 test "args parse commands, items and options" {
     let args = Args.parse(["add", "theme", "@blood-ui/badge", "--overwrite", "--cwd", "/tmp/x", "--namespace", "app.kit"])
     assert args.command == "add"
