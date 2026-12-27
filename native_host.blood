@@ -463,7 +463,7 @@ pub linear struct NativeWindow {
     priv wakeup: WakeupHandle
     pub window: Window
     priv pointer: Point<Pixels>
-    priv left_pressed: bool = false
+    priv pressed_buttons: Vec<MouseButton> = []
     priv sent_cursor: Option<ui.PointerCursor> = .None
     priv a11y_ids: Vec<u64> = []
     priv a11y_focus: Option<u64> = .None
@@ -608,6 +608,15 @@ priv fn consume_native_wakeup(mut native: NativeWindow) -> bool {
     woken
 }
 
+priv fn remove_native_pressed_button(mut buttons: Vec<MouseButton>, button: MouseButton) {
+    for i in 0..buttons.len() {
+        if buttons[i] != button { continue }
+        for j in (i + 1)..buttons.len() { buttons[j - 1] = buttons[j] }
+        let _ = buttons.try_pop()
+        return
+    }
+}
+
 priv fn dispatch_native_events(mut native: NativeWindow, raw: [ui.engine.HostEvent]) -> Vec<NativeEvent> needs { ui.WindowHost } {
     let events: Vec<NativeEvent> = []
     if native.sync_scale_factor() is .Some(scale) { events.push(.ScaleChange(scale)) }
@@ -625,17 +634,19 @@ priv fn dispatch_native_events(mut native: NativeWindow, raw: [ui.engine.HostEve
         match move event {
             .Mouse(.Down(down)) => {
                 native.pointer = down.position
-                native.left_pressed = true
+                remove_native_pressed_button(mut native.pressed_buttons, down.button)
+                native.pressed_buttons.push(down.button)
                 events.push(.Mouse(.Down(down)))
             }
             .Mouse(.Up(up)) => {
                 native.pointer = up.position
-                native.left_pressed = false
+                remove_native_pressed_button(mut native.pressed_buttons, up.button)
                 events.push(.Mouse(.Up(up)))
             }
             .Mouse(.Move(movement)) => {
                 native.pointer = movement.position
-                let pressed: Option<MouseButton> = if native.left_pressed { .Some(.Left) } else { .None }
+                let buttons = native.pressed_buttons.len()
+                let pressed: Option<MouseButton> = if buttons == 0 { .None } else { .Some(native.pressed_buttons[buttons - 1]) }
                 events.push(.Mouse(.Move(MouseMoveEvent { pressed_button: pressed, ..movement })))
             }
             .Mouse(.Scroll(scroll)) => {
@@ -646,7 +657,7 @@ priv fn dispatch_native_events(mut native: NativeWindow, raw: [ui.engine.HostEve
                 events.push(.Resize(extent))
             }
             .Focus(focused) => {
-                if !focused { native.left_pressed = false }
+                if !focused { native.pressed_buttons.clear() }
                 events.push(.Focus(focused))
             }
             other => events.push(move other)
