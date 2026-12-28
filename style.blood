@@ -11,6 +11,19 @@ pub struct BoxShadow {
     pub spread_radius: Pixels
 }
 
+@derive(Copy, Eq)
+pub enum TextAlign { Left, Center, Right }
+
+pub fn align_text_offset(align: TextAlign, box_width: f32, line_width: f32) -> f32 {
+    let free = box_width - line_width
+    if free <= 0.0 { return 0.0 }
+    match align {
+        .Left => 0.0,
+        .Center => free * 0.5,
+        .Right => free
+    }
+}
+
 pub struct Style {
     pub layout: LayoutStyle = LayoutStyle {}
     pub background: Option<Rgba> = .None
@@ -297,6 +310,13 @@ pub trait Styled {
     fn flex(move item: Self) -> Self { Styled.refine(move item, .Display(.Flex)) }
     fn flex_col(move item: Self) -> Self { Styled.refine(move item, .FlexDirection(.Column)) }
     fn flex_row(move item: Self) -> Self { Styled.refine(move item, .FlexDirection(.Row)) }
+    fn flex_col_reverse(move item: Self) -> Self { Styled.refine(move item, .FlexDirection(.ColumnReverse)) }
+    fn flex_row_reverse(move item: Self) -> Self { Styled.refine(move item, .FlexDirection(.RowReverse)) }
+
+    // Row direction from a locale/direction check: RTL rows run right to left.
+    fn flex_row_for(move item: Self, rtl: bool) -> Self {
+        if rtl { Styled.refine(move item, .FlexDirection(.RowReverse)) } else { Styled.refine(move item, .FlexDirection(.Row)) }
+    }
     fn flex_1(move item: Self) -> Self { Styled.refine(move item, .Flex { grow: 1.0, shrink: 1.0, basis: .Px(0.0) }) }
     fn flex_grow(move item: Self) -> Self { Styled.refine(move item, .FlexGrow(1.0)) }
     fn flex_shrink_0(move item: Self) -> Self { Styled.refine(move item, .FlexShrink(0.0)) }

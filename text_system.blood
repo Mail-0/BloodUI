@@ -359,7 +359,9 @@ pub fn TextSystem.load_system_fonts(mut system: TextSystem) -> u64 needs { std.s
         "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
         "/usr/share/fonts/truetype/ubuntu/UbuntuMono-R.ttf",
-        "/System/Library/Fonts/Supplemental/Courier New.ttf"
+        "/System/Library/Fonts/Supplemental/Courier New.ttf",
+        "C:/Windows/Fonts/consola.ttf",
+        "C:/Windows/Fonts/cour.ttf"
     ]) { loaded += 1 }
     if try_load_first_font(mut system, "monospace", .Bold, .Normal, [
         "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
@@ -371,22 +373,30 @@ pub fn TextSystem.load_system_fonts(mut system: TextSystem) -> u64 needs { std.s
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
         "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
-        "/System/Library/Fonts/Supplemental/Arial.ttf"
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "C:/Windows/Fonts/segoeui.ttf",
+        "C:/Windows/Fonts/arial.ttf"
     ]) { loaded += 1 }
     if try_load_first_font(mut system, "sans-serif", .Bold, .Normal, [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
         "/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf",
-        "/System/Library/Fonts/Supplemental/Arial Bold.ttf"
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        "C:/Windows/Fonts/segoeuib.ttf",
+        "C:/Windows/Fonts/arialbd.ttf"
     ]) { loaded += 1 }
     if try_load_first_font(mut system, "Arial", .Normal, .Normal, [
         "/System/Library/Fonts/Supplemental/Arial.ttf",
         "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "C:/Windows/Fonts/arial.ttf"
     ]) { loaded += 1 }
     if try_load_first_font(mut system, "Noto Sans Arabic", .Normal, .Normal, [
         "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
-        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        "C:/Windows/Fonts/arial.ttf",
+        "C:/Windows/Fonts/segoeui.ttf",
+        "C:/Windows/Fonts/tahoma.ttf"
     ]) { loaded += 1 }
     if try_load_first_font(mut system, "CJK", .Normal, .Normal, [
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
@@ -566,7 +576,7 @@ priv fn shape_default_font_cached_borrowed(
         }
     }
     if system.line_fast_index.get_view(fast_key) is .Some(idx_ref) {
-        let idx = idx_ref.to_owned()
+        let idx: u32 = idx_ref.clone()
         let i = idx.to_u64()
         if system.line_store[i].requested_font_id == 0u32 &&
             system.line_store[i].font_size_q == font_size_q &&
@@ -614,7 +624,7 @@ priv fn shape_single_run_cached_borrowed(
         }
     }
     if system.line_fast_index.get_view(fast_key) is .Some(idx_ref) {
-        let idx = idx_ref.to_owned()
+        let idx: u32 = idx_ref.clone()
         let i = idx.to_u64()
         if system.line_store[i].requested_font_id == requested_font_id &&
             system.line_store[i].font_size_q == font_size_q &&
@@ -646,7 +656,7 @@ priv fn shape_single_run_cached(mut system: TextSystem, move text: str, font: Fo
         text: move text
     }
     let existing_slot: Option<u32> = if system.line_cache.get_view(key) is .Some(idx_ref) {
-        let idx = idx_ref.to_owned()
+        let idx: u32 = idx_ref.clone()
         let i = idx.to_u64()
         let last_used = system.line_store[i].last_used_frame
         if last_used + 1 >= system.frame_id {
@@ -772,14 +782,20 @@ priv fn shape_spans(system: TextSystem, text: str, bidi: BidiRun, runs: Vec<Font
         }
         let cp = scalar_value(text, index)
         let len = utf8_length(cp)
-        let lookup = if cp == 9 { 32u32 } else if bidi.direction == .Rtl { mirrored_codepoint(cp) } else { cp }
+        let shaped = arabic_shaped_codepoint(text, index, cp)
+        let lookup = if shaped == 9 { 32u32 } else if bidi.direction == .Rtl { mirrored_codepoint(shaped) } else { shaped }
         let selected = if index > span_start && old_run == run_index &&
             (variation_selector(cp) || cp == 0x200C || cp == 0x200D || bidi_control(cp) || (is_combining_mark(cp) && system.fonts[last_font].face.has_glyph(cp))) {
             last_font
         } else {
             let next = index + len
             let selector = if next < bidi.end { scalar_value(text, next) } else { 0u32 }
-            resolve_glyph_font(system, preferred, lookup, selector == 0xFE0F || (selector != 0xFE0E && emoji_codepoint(cp)))
+            let color = selector == 0xFE0F || (selector != 0xFE0E && emoji_codepoint(cp))
+            let primary = resolve_glyph_font(system, preferred, lookup, color)
+            if shaped != cp && !system.fonts[primary].face.has_glyph(lookup) {
+                let base_lookup = if bidi.direction == .Rtl { mirrored_codepoint(cp) } else { cp }
+                resolve_glyph_font(system, preferred, base_lookup, color)
+            } else { primary }
         }
         if index > span_start && (old_run != run_index || last_font != selected) {
             out.push(ShapeSpan { start: span_start, end: index, font_idx: last_font, requested: old_font, underline: old_underline })
@@ -821,8 +837,11 @@ priv fn shape_span(mut system: TextSystem, text: str, span: ShapeSpan, font_size
     while local < span.end {
         let codepoint = scalar_value(text, local)
         if !variation_selector(codepoint) && !bidi_control(codepoint) {
-            let cp = if codepoint == 9 { 32u32 } else if direction == .Rtl { mirrored_codepoint(codepoint) } else { codepoint }
-            let gid = loaded.face.glyph_id(cp)
+            let shaped = arabic_shaped_codepoint(text, local, codepoint)
+            let cp = if codepoint == 9 { 32u32 } else if direction == .Rtl { mirrored_codepoint(shaped) } else { shaped }
+            let base_cp = if codepoint == 9 { 32u32 } else if direction == .Rtl { mirrored_codepoint(codepoint) } else { codepoint }
+            let primary = loaded.face.glyph_id(cp)
+            let gid = if primary.value == 0 && shaped != codepoint { loaded.face.glyph_id(base_cp) } else { primary }
             if (codepoint != 0x200C && codepoint != 0x200D) || gid.value != 0 {
                 ids.push(gid)
                 indices.push(local)
