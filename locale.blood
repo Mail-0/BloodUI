@@ -1,0 +1,101 @@
+namespace bloodui
+
+@derive(Copy, Eq)
+pub enum LayoutDirection { Ltr, Rtl }
+
+const RTL_LANGUAGES: [str; 13] = ["ar", "arc", "ckb", "dv", "fa", "he", "iw", "ji", "ks", "ps", "sd", "ug", "ur"]
+
+pub fn locale_language(locale: str) -> str {
+    let out = std.text.Builder.new()
+    for c in locale.chars() {
+        if c == 45 || c == 95 { break }
+        let _ = out.push_scalar(if c >= 65 && c <= 90 { c + 32 } else { c })
+    }
+    out.finish()
+}
+
+pub fn locale_is_rtl(locale: str) -> bool {
+    let language = locale_language(locale)
+    for rtl in RTL_LANGUAGES { if language == rtl { return true } }
+    false
+}
+
+pub fn layout_direction_for(locale: str) -> LayoutDirection {
+    if locale_is_rtl(locale) { .Rtl } else { .Ltr }
+}
+
+pub struct Translations {
+    priv fallback: str
+    priv locale: str
+    priv entries: Map<str, str> = Map.new()
+}
+
+impl Global for Translations { fn key() -> str { "bloodui.translations" } }
+
+pub fn Translations.new(move fallback: str) -> Translations {
+    Translations { fallback: fallback.clone(), locale: fallback }
+}
+
+priv fn translation_key(locale: str, key: str) -> str {
+    "${locale}::${key}"
+}
+
+pub fn Translations.set(mut translations: Translations, locale: str, move key: str, move value: str) {
+    translations.entries.insert(translation_key(locale, key), move value)
+}
+
+pub fn Translations.set_locale(mut translations: Translations, move locale: str) -> bool {
+    if translations.locale == locale { return false }
+    translations.locale = move locale
+    true
+}
+
+pub fn Translations.locale(translations: Translations) -> str { translations.locale.clone() }
+
+pub fn Translations.fallback(translations: Translations) -> str { translations.fallback.clone() }
+
+pub fn Translations.text(translations: Translations, key: str) -> str {
+    if translations.entries.get_view(translation_key(translations.locale, key)) is .Some(value) {
+        return value.to_owned()
+    }
+    if translations.locale != translations.fallback {
+        if translations.entries.get_view(translation_key(translations.fallback, key)) is .Some(value) {
+            return value.to_owned()
+        }
+    }
+    key.clone()
+}
+
+pub fn Translations.direction(translations: Translations) -> LayoutDirection {
+    layout_direction_for(translations.locale)
+}
+
+pub fn Translations.is_rtl(translations: Translations) -> bool {
+    locale_is_rtl(translations.locale)
+}
+
+pub fn Translations.install(mut app: App, move translations: Translations) -> () fails { AppError } {
+    app.set_global(move translations)?
+}
+
+pub fn tr(app: App, key: str) -> str {
+    let translations = app.get_global<Translations>() ?? Translations.new("en")
+    translations.text(key)
+}
+
+pub fn app_locale(app: App) -> str {
+    let translations = app.get_global<Translations>() ?? Translations.new("en")
+    translations.locale()
+}
+
+pub fn app_is_rtl(app: App) -> bool {
+    locale_is_rtl(app_locale(app))
+}
+
+pub fn app_direction(app: App) -> LayoutDirection {
+    layout_direction_for(app_locale(app))
+}
+
+pub fn set_locale(mut app: App, locale: str) -> bool fails { AppError } {
+    app.update_global<Translations, bool> { translations, _ => translations.set_locale(locale.clone()) }?
+}

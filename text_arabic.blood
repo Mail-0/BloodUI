@@ -1,0 +1,221 @@
+namespace bloodui
+
+// Arabic joining shaper.
+//
+// The text system has no OpenType/GPOS/GSUB engine, so Arabic letters used to
+// draw as isolated glyphs. This module picks the contextual form of each Arabic
+// letter from the Unicode Presentation Forms tables (U+FB50..U+FEFF), the same
+// approach legacy renderers use: every Arabic letter in U+0621..U+06D3 is
+// mapped to its isolated, final, initial or medial presentation form based on
+// its neighbours. Presentation forms are 2-byte UTF-8 codepoints, exactly like
+// the base letters, so every byte offset, cluster index and bidi run stays
+// valid. Lam-Alef ligatures are not formed; the lam and alef take connected
+// forms instead.
+//
+// Reference: The Unicode Standard, "Arabic Presentation Forms-B" and
+// "Arabic Joining" (https://www.unicode.org/versions/latest/core_spec.html).
+
+@derive(Copy)
+pub struct ArabicForm {
+    pub base: u32
+    pub isolated: u32
+    pub final_form: u32
+    pub initial: u32
+    pub medial: u32
+}
+
+// Sorted by base codepoint for binary search. initial/medial are 0 when the
+// letter does not join forward.
+const ARABIC_FORMS: [ArabicForm; 76] = [
+    ArabicForm { base: 0x0621, isolated: 0xFE80, final_form: 0x0000, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x0622, isolated: 0xFE81, final_form: 0xFE82, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x0623, isolated: 0xFE83, final_form: 0xFE84, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x0624, isolated: 0xFE85, final_form: 0xFE86, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x0625, isolated: 0xFE87, final_form: 0xFE88, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x0626, isolated: 0xFE89, final_form: 0xFE8A, initial: 0xFE8B, medial: 0xFE8C },
+    ArabicForm { base: 0x0627, isolated: 0xFE8D, final_form: 0xFE8E, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x0628, isolated: 0xFE8F, final_form: 0xFE90, initial: 0xFE91, medial: 0xFE92 },
+    ArabicForm { base: 0x0629, isolated: 0xFE93, final_form: 0xFE94, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x062A, isolated: 0xFE95, final_form: 0xFE96, initial: 0xFE97, medial: 0xFE98 },
+    ArabicForm { base: 0x062B, isolated: 0xFE99, final_form: 0xFE9A, initial: 0xFE9B, medial: 0xFE9C },
+    ArabicForm { base: 0x062C, isolated: 0xFE9D, final_form: 0xFE9E, initial: 0xFE9F, medial: 0xFEA0 },
+    ArabicForm { base: 0x062D, isolated: 0xFEA1, final_form: 0xFEA2, initial: 0xFEA3, medial: 0xFEA4 },
+    ArabicForm { base: 0x062E, isolated: 0xFEA5, final_form: 0xFEA6, initial: 0xFEA7, medial: 0xFEA8 },
+    ArabicForm { base: 0x062F, isolated: 0xFEA9, final_form: 0xFEAA, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x0630, isolated: 0xFEAB, final_form: 0xFEAC, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x0631, isolated: 0xFEAD, final_form: 0xFEAE, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x0632, isolated: 0xFEAF, final_form: 0xFEB0, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x0633, isolated: 0xFEB1, final_form: 0xFEB2, initial: 0xFEB3, medial: 0xFEB4 },
+    ArabicForm { base: 0x0634, isolated: 0xFEB5, final_form: 0xFEB6, initial: 0xFEB7, medial: 0xFEB8 },
+    ArabicForm { base: 0x0635, isolated: 0xFEB9, final_form: 0xFEBA, initial: 0xFEBB, medial: 0xFEBC },
+    ArabicForm { base: 0x0636, isolated: 0xFEBD, final_form: 0xFEBE, initial: 0xFEBF, medial: 0xFEC0 },
+    ArabicForm { base: 0x0637, isolated: 0xFEC1, final_form: 0xFEC2, initial: 0xFEC3, medial: 0xFEC4 },
+    ArabicForm { base: 0x0638, isolated: 0xFEC5, final_form: 0xFEC6, initial: 0xFEC7, medial: 0xFEC8 },
+    ArabicForm { base: 0x0639, isolated: 0xFEC9, final_form: 0xFECA, initial: 0xFECB, medial: 0xFECC },
+    ArabicForm { base: 0x063A, isolated: 0xFECD, final_form: 0xFECE, initial: 0xFECF, medial: 0xFED0 },
+    ArabicForm { base: 0x0641, isolated: 0xFED1, final_form: 0xFED2, initial: 0xFED3, medial: 0xFED4 },
+    ArabicForm { base: 0x0642, isolated: 0xFED5, final_form: 0xFED6, initial: 0xFED7, medial: 0xFED8 },
+    ArabicForm { base: 0x0643, isolated: 0xFED9, final_form: 0xFEDA, initial: 0xFEDB, medial: 0xFEDC },
+    ArabicForm { base: 0x0644, isolated: 0xFEDD, final_form: 0xFEDE, initial: 0xFEDF, medial: 0xFEE0 },
+    ArabicForm { base: 0x0645, isolated: 0xFEE1, final_form: 0xFEE2, initial: 0xFEE3, medial: 0xFEE4 },
+    ArabicForm { base: 0x0646, isolated: 0xFEE5, final_form: 0xFEE6, initial: 0xFEE7, medial: 0xFEE8 },
+    ArabicForm { base: 0x0647, isolated: 0xFEE9, final_form: 0xFEEA, initial: 0xFEEB, medial: 0xFEEC },
+    ArabicForm { base: 0x0648, isolated: 0xFEED, final_form: 0xFEEE, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x0649, isolated: 0xFEEF, final_form: 0xFEF0, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x064A, isolated: 0xFEF1, final_form: 0xFEF2, initial: 0xFEF3, medial: 0xFEF4 },
+    ArabicForm { base: 0x0671, isolated: 0xFB50, final_form: 0xFB51, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x0677, isolated: 0xFBDD, final_form: 0x0000, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x0679, isolated: 0xFB66, final_form: 0xFB67, initial: 0xFB68, medial: 0xFB69 },
+    ArabicForm { base: 0x067A, isolated: 0xFB5E, final_form: 0xFB5F, initial: 0xFB60, medial: 0xFB61 },
+    ArabicForm { base: 0x067B, isolated: 0xFB52, final_form: 0xFB53, initial: 0xFB54, medial: 0xFB55 },
+    ArabicForm { base: 0x067E, isolated: 0xFB56, final_form: 0xFB57, initial: 0xFB58, medial: 0xFB59 },
+    ArabicForm { base: 0x067F, isolated: 0xFB62, final_form: 0xFB63, initial: 0xFB64, medial: 0xFB65 },
+    ArabicForm { base: 0x0680, isolated: 0xFB5A, final_form: 0xFB5B, initial: 0xFB5C, medial: 0xFB5D },
+    ArabicForm { base: 0x0683, isolated: 0xFB76, final_form: 0xFB77, initial: 0xFB78, medial: 0xFB79 },
+    ArabicForm { base: 0x0684, isolated: 0xFB72, final_form: 0xFB73, initial: 0xFB74, medial: 0xFB75 },
+    ArabicForm { base: 0x0686, isolated: 0xFB7A, final_form: 0xFB7B, initial: 0xFB7C, medial: 0xFB7D },
+    ArabicForm { base: 0x0687, isolated: 0xFB7E, final_form: 0xFB7F, initial: 0xFB80, medial: 0xFB81 },
+    ArabicForm { base: 0x0688, isolated: 0xFB88, final_form: 0xFB89, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x068C, isolated: 0xFB84, final_form: 0xFB85, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x068D, isolated: 0xFB82, final_form: 0xFB83, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x068E, isolated: 0xFB86, final_form: 0xFB87, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x0691, isolated: 0xFB8C, final_form: 0xFB8D, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x0698, isolated: 0xFB8A, final_form: 0xFB8B, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x06A4, isolated: 0xFB6A, final_form: 0xFB6B, initial: 0xFB6C, medial: 0xFB6D },
+    ArabicForm { base: 0x06A6, isolated: 0xFB6E, final_form: 0xFB6F, initial: 0xFB70, medial: 0xFB71 },
+    ArabicForm { base: 0x06A9, isolated: 0xFB8E, final_form: 0xFB8F, initial: 0xFB90, medial: 0xFB91 },
+    ArabicForm { base: 0x06AD, isolated: 0xFBD3, final_form: 0xFBD4, initial: 0xFBD5, medial: 0xFBD6 },
+    ArabicForm { base: 0x06AF, isolated: 0xFB92, final_form: 0xFB93, initial: 0xFB94, medial: 0xFB95 },
+    ArabicForm { base: 0x06B1, isolated: 0xFB9A, final_form: 0xFB9B, initial: 0xFB9C, medial: 0xFB9D },
+    ArabicForm { base: 0x06B3, isolated: 0xFB96, final_form: 0xFB97, initial: 0xFB98, medial: 0xFB99 },
+    ArabicForm { base: 0x06BA, isolated: 0xFB9E, final_form: 0xFB9F, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x06BB, isolated: 0xFBA0, final_form: 0xFBA1, initial: 0xFBA2, medial: 0xFBA3 },
+    ArabicForm { base: 0x06BE, isolated: 0xFBAA, final_form: 0xFBAB, initial: 0xFBAC, medial: 0xFBAD },
+    ArabicForm { base: 0x06C0, isolated: 0xFBA4, final_form: 0xFBA5, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x06C1, isolated: 0xFBA6, final_form: 0xFBA7, initial: 0xFBA8, medial: 0xFBA9 },
+    ArabicForm { base: 0x06C5, isolated: 0xFBE0, final_form: 0xFBE1, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x06C6, isolated: 0xFBD9, final_form: 0xFBDA, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x06C7, isolated: 0xFBD7, final_form: 0xFBD8, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x06C8, isolated: 0xFBDB, final_form: 0xFBDC, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x06C9, isolated: 0xFBE2, final_form: 0xFBE3, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x06CB, isolated: 0xFBDE, final_form: 0xFBDF, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x06CC, isolated: 0xFBFC, final_form: 0xFBFD, initial: 0xFBFE, medial: 0xFBFF },
+    ArabicForm { base: 0x06D0, isolated: 0xFBE4, final_form: 0xFBE5, initial: 0xFBE6, medial: 0xFBE7 },
+    ArabicForm { base: 0x06D2, isolated: 0xFBAE, final_form: 0xFBAF, initial: 0x0000, medial: 0x0000 },
+    ArabicForm { base: 0x06D3, isolated: 0xFBB0, final_form: 0xFBB1, initial: 0x0000, medial: 0x0000 }
+]
+
+priv fn arabic_utf8_len(cp: u32) -> u64 {
+    if cp < 0x80 { 1 } else if cp < 0x800 { 2 } else if cp < 0x10000 { 3 } else { 4 }
+}
+
+priv fn arabic_scalar(text: str, index: u64) -> u32 {
+    let b0 = text.byte(index).to_u32()
+    if b0 < 0x80 { return b0 }
+    if b0 < 0xE0 { return ((b0 & 0x1F) << 6) | (text.byte(index + 1).to_u32() & 0x3F) }
+    if b0 < 0xF0 { return ((b0 & 0x0F) << 12) | ((text.byte(index + 1).to_u32() & 0x3F) << 6) | (text.byte(index + 2).to_u32() & 0x3F) }
+    ((b0 & 0x07) << 18) | ((text.byte(index + 1).to_u32() & 0x3F) << 12) | ((text.byte(index + 2).to_u32() & 0x3F) << 6) | (text.byte(index + 3).to_u32() & 0x3F)
+}
+
+priv fn arabic_prev_index(text: str, index: u64) -> Option<u64> {
+    if index == 0 { return .None }
+    let i = index - 1
+    while i > 0 && (text.byte(i) & 0xC0) == 0x80 { i -= 1 }
+    .Some(i)
+}
+
+// Harakat, tatweel-adjacent marks and join controls do not break a joining
+// sequence; they are "transparent" for the joining state.
+pub fn is_arabic_transparent(cp: u32) -> bool {
+    (cp >= 0x0610 && cp <= 0x061A) || cp == 0x061C || (cp >= 0x064B && cp <= 0x065F) ||
+    cp == 0x0670 || (cp >= 0x06D6 && cp <= 0x06ED) || cp == 0x200C || cp == 0x200D ||
+    (cp >= 0xFE00 && cp <= 0xFE0F)
+}
+
+priv fn arabic_form(cp: u32) -> Option<ArabicForm> {
+    let lo: u64 = 0
+    let hi: u64 = ARABIC_FORMS.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let form = ARABIC_FORMS[mid]
+        if form.base == cp { return .Some(form) }
+        if form.base < cp { lo = mid + 1 } else { hi = mid }
+    }
+    .None
+}
+
+// The letter that the glyph at `index` would join to on its right side.
+priv fn arabic_prev_letter(text: str, index: u64) -> Option<u32> {
+    let at = index
+    while at > 0 {
+        let .Some(p) = arabic_prev_index(text, at) else { return .None }
+        let cp = arabic_scalar(text, p)
+        if is_arabic_transparent(cp) { at = p; continue }
+        return .Some(cp)
+    }
+    .None
+}
+
+priv fn arabic_next_letter(text: str, index: u64, cp: u32) -> Option<u32> {
+    let at = index + arabic_utf8_len(cp)
+    while at < text.len() {
+        let next = arabic_scalar(text, at)
+        if is_arabic_transparent(next) { at += arabic_utf8_len(next); continue }
+        return .Some(next)
+    }
+    .None
+}
+
+// Length in bytes of the UTF-8 encoded codepoint at the start of `text`.
+pub fn arabic_utf8_byte_len(text: str) -> u64 {
+    if text.is_empty() { return 0 }
+    arabic_utf8_len(arabic_scalar(text, 0))
+}
+
+// Returns the presentation-form codepoint for the Arabic letter `cp` at byte
+// `index` in `text`: medial, final, initial or isolated depending on the
+// joining type of the letters on both sides. Non-Arabic codepoints, tatweel
+// and letters with no presentation form come back unchanged.
+pub fn arabic_shaped_codepoint(text: str, index: u64, cp: u32) -> u32 {
+    if cp == 0x0640 { return cp }
+    let .Some(form) = arabic_form(cp) else { return cp }
+    let prev_joins = if arabic_prev_letter(text, index) is .Some(prev) {
+        if prev == 0x0640 { true } else if arabic_form(prev) is .Some(previous_form) { previous_form.initial != 0 } else { false }
+    } else { false }
+    let next_accepts = if arabic_next_letter(text, index, cp) is .Some(next) {
+        next == 0x0640 || arabic_form(next).is_some()
+    } else { false }
+    let connects_next = form.initial != 0 && next_accepts
+    if prev_joins && connects_next && form.medial != 0 { return form.medial }
+    if prev_joins && form.final_form != 0 { return form.final_form }
+    if connects_next { return form.initial }
+    if form.isolated != 0 { return form.isolated }
+    cp
+}
+
+// Shapes a whole logical-order string into presentation forms. Byte length is
+// preserved (1:1 codepoint mapping), so indices stay valid for bidi, wrapping
+// and hit testing.
+pub fn shape_arabic(text: str) -> str {
+    if text.is_empty() { return text.clone() }
+    let out = std.text.Builder.new()
+    let index = 0u64
+    while index < text.len() {
+        let cp = arabic_scalar(text, index)
+        let shaped = arabic_shaped_codepoint(text, index, cp)
+        let _ = out.push_scalar(shaped)
+        index += arabic_utf8_len(cp)
+    }
+    out.finish()
+}
+
+// True when the text contains an Arabic letter that the shaper can join.
+pub fn has_arabic(text: str) -> bool {
+    let index = 0u64
+    while index < text.len() {
+        let cp = arabic_scalar(text, index)
+        if arabic_form(cp).is_some() { return true }
+        index += arabic_utf8_len(cp)
+    }
+    false
+}

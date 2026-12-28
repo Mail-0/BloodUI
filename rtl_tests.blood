@@ -1,0 +1,110 @@
+namespace bloodui
+
+priv fn scalars(values: [u32]) -> str {
+    let out = std.text.Builder.new()
+    for value in values { let _ = out.push_scalar(value) }
+    out.finish()
+}
+
+priv fn rtl_window() -> Window fails { WindowError } {
+    let bounds = Bounds.new(point(px(0.0), px(0.0)), size(px(160.0), px(120.0)))
+    Window.new(WindowId { value: 9 }, WindowOptions { bounds: .Windowed { bounds }, title: "RTL tests" })?
+}
+
+test "arabic shaper joins letters into isolated initial medial and final forms" {
+    assert shape_arabic("العربية") == scalars([0xFE8D, 0xFEDF, 0xFECC, 0xFEAE, 0xFE91, 0xFEF4, 0xFE94])
+    assert shape_arabic("العداد") == scalars([0xFE8D, 0xFEDF, 0xFECC, 0xFEAA, 0xFE8D, 0xFEA9])
+    assert shape_arabic("فاتح") == scalars([0xFED3, 0xFE8E, 0xFE97, 0xFEA2])
+    assert shape_arabic("Hello 123") == "Hello 123"
+    assert has_arabic("مرحبا") && !has_arabic("Hello")
+}
+
+test "arabic shaper ignores transparent marks when choosing joining forms" {
+    assert shape_arabic("بَت") == scalars([0xFE91, 0x064E, 0xFE96])
+    assert arabic_shaped_codepoint("بَت", 0, 0x0628) == 0xFE91
+}
+
+test "locale tags map to right-to-left layout direction" {
+    assert locale_language("ar-EG") == "ar" && locale_language("zh_Hant") == "zh"
+    assert locale_is_rtl("ar") && locale_is_rtl("ar-EG") && locale_is_rtl("he") && locale_is_rtl("fa") && locale_is_rtl("ur")
+    assert !locale_is_rtl("en") && !locale_is_rtl("en-US") && !locale_is_rtl("")
+    assert layout_direction_for("fa-IR") == .Rtl && layout_direction_for("de") == .Ltr
+}
+
+test "translations fall back to base locale then to the key itself" {
+    let translations = Translations.new("en")
+    translations.set("en", "counter.increment", "Increment")
+    translations.set("ar", "counter.increment", "زيادة")
+    assert translations.locale() == "en" && translations.text("counter.increment") == "Increment"
+    assert translations.text("counter.reset") == "counter.reset"
+    assert translations.set_locale("ar") && translations.is_rtl() && translations.direction() == .Rtl
+    assert translations.text("counter.increment") == "زيادة"
+    assert translations.text("counter.reset") == "counter.reset"
+    assert !translations.set_locale("ar")
+}
+
+test "installed translations translate through app globals and switch locale" {
+    let app = App.new()
+    defer app.close()
+    let translations = Translations.new("en")
+    translations.set("en", "title", "Counter")
+    translations.set("ar", "title", "العداد")
+    Translations.install(mut app, move translations)?
+    assert tr(app, "title") == "Counter" && !app_is_rtl(app) && app_direction(app) == .Ltr
+    assert set_locale(mut app, "ar")?
+    assert app_locale(app) == "ar" && app_is_rtl(app) && app_direction(app) == .Rtl
+    assert tr(app, "title") == "العداد"
+}
+
+priv fn aligned_run_x(align: TextAlign) -> f32 fails { WindowError, LayoutError, ElementError, FontError } {
+    let window = rtl_window()?
+    window.scene.native_text = true
+    let _ = window.load_embedded_font()?
+    window.begin_ui()
+    let root = div().w(.Px(100.0)).h(.Px(40.0))
+        .push(text("hi").w(.Px(100.0)).text_align(align), mut window.ui)
+        .into_ui(mut window.ui)
+    let frame = window.finish_ui(root)?
+    for batch in frame.batches {
+        if batch is .TextRuns(runs) {
+            for run in runs {
+                if !run.text.is_empty() { return run.bounds.origin().x.value }
+            }
+        }
+    }
+    0.0
+}
+
+test "text alignment shifts painted lines inside the text box" {
+    assert align_text_offset(.Left, 100.0, 40.0) == 0.0
+    assert align_text_offset(.Center, 100.0, 40.0) == 30.0
+    assert align_text_offset(.Right, 100.0, 40.0) == 60.0
+    assert align_text_offset(.Right, 20.0, 40.0) == 0.0
+    let left = aligned_run_x(.Left)?
+    let center = aligned_run_x(.Center)?
+    let right = aligned_run_x(.Right)?
+    let half = right - center
+    assert center - left == half || std.f32.abs(center - left - half) < 0.01
+    assert right > center && center > left
+}
+
+test "reverse flex helpers place children from the opposite edge" {
+    let window = rtl_window()?
+    let row = div().flex().flex_row_reverse().w(.Px(100.0)).h(.Px(10.0))
+        .child(div().w(.Px(20.0)).h_full().bg(rgb(0x111111)))
+        .child(div().w(.Px(30.0)).h_full().bg(rgb(0x222222)))
+    let frame = window.render(move row)?
+    assert frame.commands.len() == 2
+    let .Quad { bounds: first, .. } = frame.commands[0] else { assert false; return }
+    let .Quad { bounds: second, .. } = frame.commands[1] else { assert false; return }
+    assert first.origin() == point(px(80.0), px(0.0)) && first.size() == size(px(20.0), px(10.0))
+    assert second.origin() == point(px(50.0), px(0.0)) && second.size() == size(px(30.0), px(10.0))
+    let column = div().flex().flex_col_reverse().w(.Px(10.0)).h(.Px(50.0))
+        .child(div().h(.Px(10.0)).w_full().bg(rgb(0x333333)))
+        .child(div().h(.Px(20.0)).w_full().bg(rgb(0x444444)))
+    let col_window = rtl_window()?
+    let col_frame = col_window.render(move column)?
+    let .Quad { bounds: top, .. } = col_frame.commands[0] else { assert false; return }
+    let .Quad { bounds: bottom, .. } = col_frame.commands[1] else { assert false; return }
+    assert top.origin() == point(px(0.0), px(40.0)) && bottom.origin() == point(px(0.0), px(20.0))
+}
