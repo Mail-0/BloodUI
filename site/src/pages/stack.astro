@@ -5,48 +5,83 @@ import Base from "../layouts/Base.astro";
 const repo = "https://github.com/Mail-0/blood-stack";
 const layout = `app/actors/<name>.blood     one Rivet actor per file
 app/routes/<name>.blood     one page per file, index is "/", [param].blood is ":param"
+app/crons.blood             recurring cron jobs registered via crons.every(...)
 app/middleware.blood        session, user, role, and bearer token auth
 app/env.blood               server env schema
+app/db/schema.blood         typed Blood SQLite schema (tables, columns, indexes)
 app/db/migrations/*.sql     checksum-tracked actor SQLite migrations
-gen/api_<actor>.blood       generated typed client API, never edit`;
+examples/notes/             multi-user collaborative notes app (board + activity actors)
+gen/                        generated typed API, db helpers, wasm, and deploy artifacts`;
 const actor = `namespace actors.counter
 
 @derive(std.Json)
-pub struct State { pub count: i64 }
-
-@derive(std.Json, Copy)
-pub enum Action { Add { by: i64 }, Reset }
+pub struct State { pub count: i64, pub total_events: i64, pub badge_url: str = "" }
 
 @derive(std.Json)
-pub struct EventRow { pub id: i64, pub action: str, pub count: i64, pub user: str }
+pub enum Action {
+    Add { by: i64 }
+    Reset
+    ScheduleAdd { by: i64, delay_ms: u64 }
+    SaveNote { text: str }
+}
 
-@derive(std.Json)
-pub struct RecentArgs { pub limit: i64, pub filter: str = "all" }
-
-pub fn init() -> State { State { count: 0 } }
+pub fn init() -> State { State { count: 0, total_events: 0, badge_url: "" } }
 
 pub fn handle(mut ctx: stack.Context<State>, action: Action) -> Result<bool, stack.Yield> {
-    let label = match action {
+    match action {
         .Add { by } => {
             if by == 0 { return .Ok(false) }
             ctx.state.count += by
-            "add:$by"
+            let label = if by > 0 { "add:$by" } else { "sub:\${0 - by}" }
+            db.tables.insert_counter_events(
+                mut ctx.db,
+                db.tables.NewCounterEvents {
+                    action: label.clone(),
+                    count: ctx.state.count,
+                    user: ctx.auth.user.clone(),
+                },
+            )
+            let _ = ctx.actors.call<actors.audit.Action, actors.audit.State>(
+                "audit",
+                ctx.key.clone(),
+                actors.audit.Action.Record { source_actor: "counter", source_key: ctx.key.clone(), summary: label },
+            )?
+            ctx.state.total_events += 1
+            .Ok(true)
+        }
+        .ScheduleAdd { by, delay_ms } => {
+            if by == 0 { return .Ok(false) }
+            ctx.scheduler.run_after<Action>(delay_ms, "counter", ctx.key.clone(), Action.Add { by })
+            .Ok(true)
+        }
+        .SaveNote { text } => {
+            let stored = ctx.storage.put_text("text/plain; charset=utf-8", text.clone())?
+            ctx.state.badge_url = stored.url
+            .Ok(true)
         }
         .Reset => {
             ctx.state.count = 0
-            "reset"
+            .Ok(true)
         }
     }
-    ctx.db.exec(
-        "INSERT INTO counter_events (action, count, user) VALUES (?, ?, ?)",
-        [label.clone(), "\${ctx.state.count}", ctx.auth.user.clone()],
-    )
-    let _ = ctx.actors.call<actors.audit.Action, actors.audit.State>(
-        "audit",
-        ctx.key.clone(),
-        actors.audit.Action.Record { source_actor: "counter", source_key: ctx.key.clone(), summary: label },
-    )?
-    .Ok(true)
+}`;
+const schema = `namespace db
+
+pub fn schema() -> stack.Schema {
+    stack.Schema {
+        tables: [
+            stack.Table {
+                name: "counter_events",
+                columns: [
+                    stack.Column { name: "id", kind: .Int, primary_key: true, autoincrement: true },
+                    stack.Column { name: "action", kind: .Text },
+                    stack.Column { name: "count", kind: .Int },
+                    stack.Column { name: "user", kind: .Text },
+                ],
+                indexes: [],
+            },
+        ],
+    }
 }`;
 const queries = `pub fn query_count(mut ctx: stack.QueryContext<State>) -> Result<i64, stack.Yield> {
     .Ok(ctx.state.count)
@@ -58,6 +93,31 @@ pub fn query_recent(mut ctx: stack.QueryContext<State>, args: RecentArgs) -> Res
         "SELECT id, action, count, user FROM counter_events WHERE action LIKE ? ORDER BY id DESC LIMIT ?",
         ["$prefix%", "\${args.limit}"],
     )
+}`;
+const scheduling = `namespace crons
+
+pub fn register(mut crons: stack.Crons) {
+    crons.every<actors.counter.Action>(
+        "counter_heartbeat",
+        1500,
+        "counter",
+        "cron-heartbeat",
+        actors.counter.Action.Add { by: 1 },
+    )
+}`;
+const httpAction = `pub fn action_fetch_and_add(mut ctx: stack.ActionContext, args: FetchAddArgs) -> Result<FetchAddResult, stack.Yield> {
+    let resp = ctx.http.get(args.url.clone())?
+    if !resp.ok {
+        ctx.http.last_error = "upstream returned HTTP \${resp.status}"
+        return .Err(.HttpError)
+    }
+    let parsed: Option<RemoteDelta> = try { std.json.decode<RemoteDelta>(resp.body.clone())? }
+    let .Some(delta) = parsed else {
+        ctx.http.last_error = "failed to decode RemoteDelta from response body"
+        return .Err(.HttpError)
+    }
+    let updated = ctx.actors.call<Action, State>("counter", ctx.key.clone(), Action.Add { by: delta.by })?
+    .Ok(FetchAddResult { status: resp.status, new_count: updated.count })
 }`;
 const compose = `@derive(std.Json)
 pub struct Dashboard { pub count: i64, pub recent_audit: Vec<actors.audit.AuditRow> }
@@ -90,6 +150,9 @@ pub fn view(mut cx: stack.ViewContext) -> bloodui.Div {
         .child(bloodui.div().id(bloodui.ElementId.new("add")).on_click(add_one).child(bloodui.text("+1")))
         .child(bloodui.div().id(bloodui.ElementId.new("filter")).on_click(toggle_filter).child(bloodui.text("Filter: $filter")))
         .child(bloodui.div().id(bloodui.ElementId.new("more")).on_click(more_rows).child(bloodui.text("Limit: $limit")))
+    if api.counter.badge(mut cx, key) is .Ready(url) && url != "" {
+        root = root.child(cx.image(url, 64.0, 64.0, "Counter badge"))
+    }
     if recent is .Ready(rows) {
         for row in rows {
             root = root.child(bloodui.text("#\${row.id} \${row.action} -> \${row.count}"))
@@ -125,35 +188,52 @@ priv fn add_one(mut app: bloodui.App, _: bloodui.MouseUpEvent) -> bool {
     api.counter.mutate_with(mut app, key, actors.counter.Action.Add { by: 1 }, patch_add_one)
 }`;
 const commands = `bun install
-bun run dev                  # local Rivet engine, host on http://127.0.0.1:8787, file watcher
-bun run check -- --json      # structured JSON diagnostics + env separation check
-bun run build                # wasm bundles and the native binary
-bun run test                 # Blood headless tests and Bun end-to-end tests
-bun run deploy -- --dry-run  # validate prod config and emit gen/deploy/ artifacts for Rivet Cloud
+bun run dev                                                 # local Rivet engine, host on http://127.0.0.1:8787, file watcher
+bun run db:diff                                             # diff app/db/schema.blood against app/db/migrations/*.sql
+bun run db:generate                                         # emit the next NNNN_<name>.sql migration
+bun run check -- --json                                     # compile-time SQL check, blood check, and env separation
+bun run build                                               # wasm bundles, typed db/api codegen, and gen/native
+bun run test                                                # Blood headless tests and Bun end-to-end tests
+bun run deploy -- --dry-run                                 # validate prod config and emit gen/deploy/ artifacts
+bun run deploy -- --target docker --image <repo:tag>        # build/push container image, register Rivet runner, smoke check
+bun run deploy -- --target rivet-managed --image <repo:tag> # deploy to Rivet Cloud managed pool + live /health & /api/sync smoke check
+STACK_PROJECT_DIR=examples/notes bun run dev                # run the multi-user collaborative notes example
 STACK_URL=http://127.0.0.1:8787 STACK_ROUTE=/ ./gen/native`;
 ---
-<Base title="Blood Stack: full-stack framework for Bloodlang" description="Reactive typed queries, optimistic mutations, atomic state + SQLite commits, and Rivet actors running Blood as wasm, with one BloodUI view on web and native.">
+<Base title="Blood Stack: full-stack framework for Bloodlang" description="Reactive typed queries with row-level invalidation, typed Blood SQLite schemas, scheduled jobs and crons, external HTTP actions, S3/R2 blob storage, Rivet actors in wasm, and one BloodUI view on web and native.">
   <h1>Blood Stack</h1>
-  <p>A full-stack framework for <a href="https://blood-lang.org">Bloodlang</a>. Write actors, reactive queries and routes in Blood, run the backend as wasm inside Rivet actors, and render the same BloodUI view on web and native. Source: <a href={repo}>github.com/Mail-0/blood-stack</a>.</p>
-  <p>Think Convex for Bloodlang: a view calls a typed query, and it re-renders when the data behind that query changes. Includes atomic state + SQLite commits, dynamic <code>[param]</code> routes, session/user/role auth, responsive DPR web canvas with IME and accessibility, and Rivet Cloud deploy.</p>
+  <p>A full-stack framework for <a href="https://blood-lang.org">Bloodlang</a>. Write actors, typed schemas, reactive queries, crons, HTTP actions, and routes in Blood, run the backend as wasm inside Rivet actors, and render the same BloodUI view on web and native. Source: <a href={repo}>github.com/Mail-0/blood-stack</a>.</p>
+  <p>Think Convex for Bloodlang: a view calls a typed query and re-renders when matching rows or actor state change. Includes typed Blood DB schemas with compile-time SQL checking, atomic state + SQLite commits, scheduled jobs and crons, external HTTP actions, local or S3/R2 blob storage with canvas images, session/user/role auth, and end-to-end container and Rivet Cloud deploy.</p>
 
   <h2>File-based app</h2>
   <Code code={layout} lang="text" theme="github-dark-default" />
 
   <h2>Actors are plain Blood</h2>
-  <p>An actor takes state and a typed <code>Action</code> enum, and returns <code>Result&lt;bool, stack.Yield&gt;</code>. Returning <code>.Ok(false)</code> rejects the action and saves nothing. Actors compile to wasm with no imports: reads and cross-actor calls yield to the host for deterministic replay, and the host commits <code>_stack_state</code> plus queued SQL writes atomically in one SQLite transaction after the handler finishes.</p>
+  <p>An actor takes state and a typed <code>Action</code> enum, and returns <code>Result&lt;bool, stack.Yield&gt;</code>. Returning <code>.Ok(false)</code> rejects the action and saves nothing. Actors compile to wasm with no imports: reads, cross-actor calls, and storage operations yield to the host for deterministic replay, and the host commits <code>_stack_state</code>, queued SQL writes, and scheduled jobs atomically in one SQLite transaction after the handler finishes.</p>
   <Code code={actor} lang="rust" theme="github-dark-default" />
 
+  <h2>Typed schema, SQL checking, and row-level invalidation</h2>
+  <p>Declare SQLite tables, columns, and indexes in <code>app/db/schema.blood</code> using <code>stack.Schema</code>. Run <code>bun run db:diff</code> to inspect schema drift against <code>app/db/migrations/*.sql</code> and <code>bun run db:generate</code> to emit the next checksum-tracked <code>NNNN_&lt;name&gt;.sql</code> migration.</p>
+  <Code code={schema} lang="rust" theme="github-dark-default" />
+  <p>Build generates typed row structs and insert helpers in <code>gen/db.blood</code> (<code>db.tables.*</code>). <code>bun run check</code> validates every <code>ctx.db.exec</code> and <code>ctx.db.query&lt;Row&gt;</code> statement and parameter count against <code>app/db/schema.blood</code> at compile time, reporting structured JSON diagnostics on unknown tables, columns, or arity mismatches.</p>
+  <p>On <code>/api/sync</code>, the host tracks <code>WHERE</code> column predicates (<code>=</code>, <code>!=</code>, comparisons, <code>LIKE</code>, <code>IN</code>, <code>IS NULL</code>) for each subscribed query and checks them against incoming <code>INSERT</code>, <code>UPDATE</code>, and <code>DELETE</code> write effects. Queries whose key predicates cannot overlap the mutated rows are not rerun.</p>
+
   <h2>Reactive queries</h2>
-  <p>Export <code>query_&lt;name&gt;</code> from an actor to make a query. It gets a <code>stack.QueryContext</code>, which can read state, SQLite and other actors but has no write or mutation methods.</p>
+  <p>Export <code>query_&lt;name&gt;</code> from an actor to make a query. It gets a <code>stack.QueryContext</code>, which can read state, SQLite, other actors, and blob storage (<code>ctx.storage.get</code> / <code>get_url</code>) with no write or mutation methods.</p>
   <Code code={queries} lang="rust" theme="github-dark-default" />
   <p>The CLI generates <code>gen/api_&lt;actor&gt;.blood</code> with a typed function per query. Calling <code>api.counter.count</code> in a view subscribes to it and returns a <code>stack.QueryState&lt;T&gt;</code>: <code>.Loading</code>, <code>.Ready(value)</code> or <code>.Error(message)</code>.</p>
   <Code code={view} lang="rust" theme="github-dark-default" />
-  <p>Each web or native client keeps one <code>/api/sync</code> WebSocket for all its queries. The host records the tables and actors each query reads. When an action commits, it reruns the affected subscriptions and sends the results that changed together in one <code>transition</code> frame. You never write invalidation code.</p>
-  <p>For a one-off read over HTTP, use <code>GET</code> or <code>POST /api/query/&#123;actor&#125;/&#123;key&#125;/&#123;query&#125;</code>.</p>
+  <p>Each web or native client keeps one <code>/api/sync</code> WebSocket for all its queries. When an action commits, the host reruns only affected subscriptions and sends changed results together in one atomic <code>transition</code> frame. For a one-off read over HTTP, use <code>GET</code> or <code>POST /api/query/&#123;actor&#125;/&#123;key&#125;/&#123;query&#125;</code>.</p>
+
+  <h2>Scheduled jobs, crons, HTTP actions, and storage</h2>
+  <p>Call <code>ctx.scheduler.run_after&lt;Action&gt;(delay_ms, actor, key, action)</code> inside an actor handler to persist a delayed job to <code>_stack_scheduled_jobs</code> in the same SQLite transaction and schedule a Rivet actor alarm (re-armed automatically on actor wake). Declare recurring jobs in <code>app/crons.blood</code>:</p>
+  <Code code={scheduling} lang="rust" theme="github-dark-default" />
+  <p>For outbound HTTP outside deterministic actor mutations, export <code>action_&lt;name&gt;(mut ctx: stack.ActionContext[, args]) -&gt; Result&lt;T, stack.Yield&gt;</code> and call it via <code>POST /api/action/&#123;actor&#125;/&#123;key&#125;/&#123;action&#125;</code>. <code>ActionContext</code> provides timeout-bounded <code>ctx.http.fetch</code> / <code>get</code> / <code>post</code> (with private/link-local SSRF blocking in production), <code>ctx.actors</code>, and <code>ctx.storage</code>.</p>
+  <Code code={httpAction} lang="rust" theme="github-dark-default" />
+  <p><code>ctx.storage</code> (<code>put_text</code>, <code>put_base64</code>, <code>get</code>, <code>get_url</code>, <code>delete</code>) and the <code>/api/storage</code> HTTP routes (<code>POST /api/storage</code>, <code>GET|HEAD|DELETE /api/storage/&#123;id&#125;</code> with owner/admin delete checks and CSP sandboxing) store blobs on local disk (<code>.stack-storage/</code> or <code>STACK_STORAGE_DIR</code>) in dev and S3 or Cloudflare R2 (<code>STACK_S3_BUCKET</code> / <code>S3_BUCKET</code>) in production. Render stored or external images on both web and native with <code>cx.image(url, width, height, alt)</code>.</p>
 
   <h2>Local UI state</h2>
-  <p>Filters, limits and pagination live on the client. Read them with <code>cx.local</code> and pass them as query args. <code>stack.set_local</code> re-renders the view and swaps the subscription to the new args over the same socket.</p>
+  <p>Filters, limits, drafts, and pagination live on the client. Read them with <code>cx.local</code> and pass them as query args. <code>stack.set_local</code> re-renders the view and swaps the subscription to the new args over the same socket.</p>
   <Code code={local} lang="rust" theme="github-dark-default" />
 
   <h2>Optimistic mutations</h2>
@@ -166,26 +246,34 @@ STACK_URL=http://127.0.0.1:8787 STACK_ROUTE=/ ./gen/native`;
   <Code code={compose} lang="rust" theme="github-dark-default" />
 
   <h2>One view, web and native</h2>
-  <p>Each file in <code>app/routes/</code> exports <code>view(mut cx)</code> and <code>keymap(key, actor_key)</code>, including dynamic bracket routes like <code>app/routes/counters/[id].blood</code> (read with <code>cx.param</code> / <code>cx.param_or</code>). Native renders the route in a BloodUI window, and web runs it as wasm on a responsive <code>devicePixelRatio</code> canvas with IME text input, a semantic <code>#a11y-tree</code> mirror, and browser history. <code>stack.navigate(mut app, "/audit")</code> works on both.</p>
+  <p>Each file in <code>app/routes/</code> exports <code>view(mut cx)</code> and <code>keymap(key, actor_key)</code>, including dynamic bracket routes like <code>app/routes/counters/[id].blood</code> (read with <code>cx.param</code> / <code>cx.param_or</code>). Both web and native lower BloodUI scenes through <code>draw_list_batches</code> with real font sizes, border widths and colors, corner radii, opacity, and polychrome image sprites.</p>
+  <p>Client auth (<code>stack.login</code>, <code>stack.logout</code>, <code>cx.auth</code>), input focus (<code>stack.focus_input</code>, <code>stack.blur_input</code>, <code>cx.is_focused</code>), and UTF-8 / IME text input (<code>stack.apply_text_input</code>) work identically on web canvas (with responsive <code>devicePixelRatio</code>, semantic <code>#a11y-tree</code> mirror, and browser history) and native BloodUI windows. <code>stack.navigate(mut app, "/audit")</code> works on both.</p>
+  <p>See <code>examples/notes/</code> for a multi-user collaborative notes app built on these primitives: <code>board</code> and <code>activity</code> actors, optimistic revision-checked editing (<code>expected_revision</code>), session login/logout, live search and pin filters, pagination, dynamic <code>/notes/[id]</code> routes, and a cross-actor <code>/activity</code> feed. Run it with <code>STACK_PROJECT_DIR=examples/notes bun run dev</code>.</p>
+
+  <h2>Cloud deploy</h2>
+  <p><code>bun run deploy</code> validates env separation and production auth, compiles production wasm, writes <code>gen/deploy/Dockerfile</code>, <code>gen/deploy/rivet-runner.json</code>, and <code>gen/deploy/deploy.json</code>, optionally builds and pushes a container image (<code>--image &lt;repo:tag&gt;</code>), deploys to your target (<code>--target docker</code>, <code>--target rivet-managed</code> for Rivet Cloud managed pools, <code>--target rivet</code>, or <code>--target railway</code>), registers the Rivet serverless runner against the live URL, and runs a post-deploy smoke check over <code>/health</code>, web assets, and the <code>/api/sync</code> WebSocket. Pass <code>--dry-run</code> to emit artifacts without external calls or <code>--skip-smoke</code> to skip verification.</p>
 
   <h2>Full-stack primitives</h2>
   <div style="overflow-x: auto" role="region" aria-label="Full-stack primitives" tabindex="0">
   <table>
     <thead><tr><th>Primitive</th><th>Today</th><th>Not yet</th></tr></thead>
     <tbody>
-      <tr><td>state</td><td>Durable per actor key in <code>_stack_state</code>, committed atomically with SQLite writes</td><td></td></tr>
-      <tr><td>queries</td><td>Typed, read-only <code>query_&lt;name&gt;</code> functions, live over one <code>/api/sync</code> socket with automatic invalidation</td><td>Row-level SQL invalidation</td></tr>
+      <tr><td>state</td><td>Durable per actor key in <code>_stack_state</code>, committed atomically with SQLite writes and scheduled jobs</td><td></td></tr>
+      <tr><td>queries</td><td>Typed, read-only <code>query_&lt;name&gt;</code> functions over one <code>/api/sync</code> socket with row-level / key-predicate SQLite and cross-actor invalidation</td><td></td></tr>
       <tr><td>local state</td><td><code>cx.local</code>, <code>stack.get_local</code>, <code>stack.set_local</code>, typed and usable as query args</td><td>Persistence across page reloads or app restarts</td></tr>
       <tr><td>actions</td><td>Typed <code>@derive(std.Json)</code> enums, sent with <code>mutate</code>, or <code>mutate_with</code> for optimistic updates with rollback</td><td>Optimistic <code>keymap</code> mutations</td></tr>
-      <tr><td>db</td><td>Parameterized writes, typed reads (<code>ctx.db.query&lt;Row&gt;</code>), checksum-tracked <code>_stack_migrations</code>, atomic state + SQL commits</td><td>Compile-time SQL checking</td></tr>
+      <tr><td>db</td><td><code>app/db/schema.blood</code>, <code>db:diff</code> / <code>db:generate</code>, generated <code>db.tables.*</code> helpers, compile-time SQL checking, parameterized writes, checksum-tracked <code>_stack_migrations</code>, atomic state + SQL commits</td><td></td></tr>
       <tr><td>actors</td><td><code>ctx.actors.call</code> and <code>get</code> in actions, <code>get</code>, <code>query</code> and <code>query_noargs</code> in queries, with cycle and depth limits</td><td>Distributed actor transactions</td></tr>
-      <tr><td>auth</td><td>HMAC-SHA256 <code>stack_session</code> HttpOnly cookies, <code>/api/auth/&#123;login,logout,me&#125;</code>, <code>STACK_USERS</code> users/roles, <code>ctx.auth.has_role</code>, bearer token + anonymous dev fallback</td><td>OAuth/OIDC providers</td></tr>
+      <tr><td>scheduling</td><td><code>ctx.scheduler.run_after</code> backed by <code>_stack_scheduled_jobs</code> + Rivet actor alarms, and recurring jobs in <code>app/crons.blood</code></td><td>Cron expression syntax</td></tr>
+      <tr><td>http actions</td><td><code>action_&lt;name&gt;</code> with <code>stack.ActionContext</code>, outbound <code>ctx.http.fetch</code> / <code>get</code> / <code>post</code> (SSRF-guarded), <code>ctx.actors</code>, and <code>ctx.storage</code> via <code>POST /api/action/...</code></td><td></td></tr>
+      <tr><td>storage</td><td><code>ctx.storage</code> + <code>/api/storage</code> backed by local disk in dev and S3 / Cloudflare R2 (<code>STACK_S3_BUCKET</code>) in prod, plus <code>cx.image</code> canvas rendering</td><td>Signed direct-upload URLs</td></tr>
+      <tr><td>auth</td><td>HMAC-SHA256 <code>stack_session</code> HttpOnly cookies, <code>/api/auth/&#123;login,logout,me&#125;</code>, <code>STACK_USERS</code> users/roles, <code>ctx.auth.has_role</code>, <code>stack.login</code> / <code>logout</code>, bearer token + anonymous dev fallback</td><td>OAuth/OIDC providers</td></tr>
       <tr><td>secrets and env</td><td>Declared keys injected server side from env, <code>STACK_SECRETS_FILE</code>, or <code>STACK_SECRETS_DIR</code>, with build/deploy env separation check</td><td>Non-string types</td></tr>
-      <tr><td>context</td><td><code>auth</code>, <code>env</code>, <code>key</code>, <code>state</code>, <code>db</code> and <code>actors</code> on both <code>Context</code> and the read-only <code>QueryContext</code></td><td></td></tr>
+      <tr><td>context</td><td><code>auth</code>, <code>env</code>, <code>key</code>, <code>state</code>, <code>db</code>, <code>actors</code>, <code>scheduler</code>, and <code>storage</code> on <code>Context</code>; read-only counterparts on <code>QueryContext</code>; <code>http</code>, <code>actors</code>, and <code>storage</code> on <code>ActionContext</code></td><td></td></tr>
       <tr><td>routes</td><td>Static and dynamic <code>[param].blood</code> routes on web (<code>history.pushState</code>) and native (<code>stack.navigate</code>)</td><td></td></tr>
-      <tr><td>web UI</td><td>Responsive <code>ResizeObserver</code> + <code>devicePixelRatio</code> canvas, IME composition/text input, semantic <code>#a11y-tree</code> mirror</td><td>Images, rich text editing</td></tr>
-      <tr><td>deploy</td><td><code>bun run deploy</code> production validation, Rivet Cloud runner registration, generated <code>gen/deploy/</code> Dockerfile and runner config</td><td>Automated container image push</td></tr>
-      <tr><td>dev &amp; diagnostics</td><td>File watching with automatic rebuild/restart, structured JSON diagnostics across compiler, wasm, deploy, and host</td><td></td></tr>
+      <tr><td>web &amp; native UI</td><td>Shared <code>draw_list_batches</code> (font sizes, borders, corner radii, opacity, images), responsive DPR canvas, <code>stack.focus_input</code> / IME text input, semantic <code>#a11y-tree</code> mirror</td><td>Rich text editing</td></tr>
+      <tr><td>deploy</td><td><code>bun run deploy</code> validation, Docker build/push, Rivet Cloud managed pools, Railway, Rivet runner registration, live <code>/health</code> + <code>/api/sync</code> smoke checks, <code>--dry-run</code> and <code>--json</code></td><td>Native Cloudflare Containers target</td></tr>
+      <tr><td>dev &amp; diagnostics</td><td>File watching across <code>app/</code>, <code>stack/</code>, and <code>host/</code> with automatic rebuild/restart, structured JSON diagnostics across compiler, SQL checker, wasm, deploy, and host</td><td></td></tr>
     </tbody>
   </table>
   </div>
@@ -196,9 +284,8 @@ STACK_URL=http://127.0.0.1:8787 STACK_ROUTE=/ ./gen/native`;
 
   <h2>Current limits</h2>
   <ul>
-    <li><code>bun run deploy</code> validates config, emits <code>gen/deploy/Dockerfile</code>, and registers the Rivet runner, but building/pushing the container image is left to your CI or platform.</li>
-    <li>Any accepted action reruns every subscribed query on that actor, then sends only the results that changed (table-level, not row-level SQL invalidation).</li>
-    <li>Text size on web is fixed at 14px and rendering is rectangles and text (no images yet).</li>
-    <li>Compile-time SQL checking and OAuth/OIDC providers aren't implemented yet.</li>
+    <li>Native widens text boxes slightly because BloodUI's measurements are narrower than the native system font.</li>
+    <li>OAuth/OIDC providers, cron expression syntax, signed direct-upload storage URLs, and a direct Cloudflare Containers deploy target aren't implemented yet.</li>
+    <li>Optimistic updates don't apply to <code>keymap</code> mutations, and local UI state does not persist across reloads.</li>
   </ul>
 </Base>
