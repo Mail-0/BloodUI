@@ -237,6 +237,21 @@ test "native text width parity widens narrow text runs and calibrates layout adv
         assert false
     }
 
+    let layered = compile_frame(fit_text_runs_with([
+        .TextRuns([
+            TextRun { bounds: native_test_bounds(0.0, 0.0, 88.0, 20.0), text: "Hello World", font_size: px(16.0), color: rgb(0) },
+        ]),
+        .Quads([
+            Quad { bounds: native_test_bounds(100.0, 0.0, 40.0, 20.0), background: .Some(rgb(0xFFFFFF)) },
+        ]),
+    ], wider_native_measure), 1.0)
+    assert layered.runs.len() == 1
+    assert layered.quads.len() == 1
+    let run_clip = std.simd.f32x4.to_array(layered.runs[0].clip)
+    let run_band = std.f32.to_bits(run_clip[1])
+    let quad_band = (layered.quads[0].flags >> 8) & 0xFF
+    assert quad_band > run_band
+
     window.ui.text_system.metrics.advance = 0.625
     window.ui.text_system.clear_caches()
     let calibrated = window.render(text("Hello World").font_size(px(16.0)))?

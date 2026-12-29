@@ -580,42 +580,10 @@ pub fn NativeWindow.compile_frame(native: NativeWindow, batches: Vec<PrimitiveBa
 
 pub fn NativeWindow.wakeup_handle(native: NativeWindow) -> WakeupHandle { native.wakeup.share() }
 
-priv fn fit_native_frame_runs(handle: u64, frame: NativeFrame) -> Vec<ui.engine.TextRun> needs { ui.WindowHost } {
-    if handle == 0 || frame.runs.is_empty() { return frame.runs.clone() }
-    let runs: Vec<ui.engine.TextRun> = Vec.with_capacity<ui.engine.TextRun>(frame.runs.len())
-    let total = frame.text_bytes.len()
-    let empty_family: Vec<u8> = []
-    let mono_family = std.bytes.of_str("monospace")
-    for item in frame.runs {
-        let start = item.byte_off.to_u64()
-        let len = item.byte_len.to_u64()
-        let end = start + len
-        if len > 0 && end <= total && item.size_milli > 0 {
-            let size_pt = item.size_milli.to_f32() / 16.0
-            let family = if item.face == ui.FACE_MONO { mono_family.view_of() } else { empty_family.view_of() }
-            let measured = ui.WindowHost.measure_text(handle, frame.text_bytes.view_of()[start..end], size_pt, item.face.to_u64(), family)
-            if measured.is_finite() && measured > 0.0 {
-                let lanes = std.simd.f32x4.to_array(item.rect)
-                let target_w = std.num.max(lanes[2], std.f32.ceil(measured))
-                if target_w > lanes[2] {
-                    runs.push(ui.engine.TextRun {
-                        rect: std.simd.f32x4.from_array([lanes[0], lanes[1], target_w, lanes[3]]),
-                        ..item
-                    })
-                    continue
-                }
-            }
-        }
-        runs.push(item)
-    }
-    runs
-}
-
 pub fn NativeWindow.present(native: NativeWindow, frame: NativeFrame) -> u64 needs { ui.WindowHost } {
     if native.handle == 0 { return 0 }
-    let runs = fit_native_frame_runs(native.handle, frame)
     ui.WindowHost.present_frame(native.handle, frame.quads.view_of(), frame.tris.view_of(), frame.icons.view_of(),
-        runs.view_of(), frame.text_bytes.view_of(), frame.strokes.view_of(), frame.images.view_of(), frame.clips.view_of(), 0, 0)
+        frame.runs.view_of(), frame.text_bytes.view_of(), frame.strokes.view_of(), frame.images.view_of(), frame.clips.view_of(), 0, 0)
 }
 
 pub fn NativeWindow.set_ime_anchor_rect(mut native: NativeWindow, rect: Bounds<Pixels>) needs { ui.WindowHost } {
