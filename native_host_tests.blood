@@ -196,3 +196,91 @@ test "fast draw bands preserve painter order across overlapping and disjoint lan
     }
     assert last_band == 255
 }
+
+priv fn wider_native_measure(text: str, font_size: Pixels, _: Font) -> Pixels {
+    px(text.len().to_f32() * font_size.value * 0.65 + 0.3)
+}
+
+test "native text width parity widens narrow text runs and calibrates layout advance" {
+    assert native_text_advance_ratio(96.0, 10, 16.0) == .Some(0.6)
+    assert native_text_advance_ratio(0.0, 10, 16.0).is_none()
+    assert native_text_advance_ratio(-5.0, 10, 16.0).is_none()
+    assert native_text_advance_ratio(96.0, 0, 16.0).is_none()
+
+    let bounds = native_test_bounds(0.0, 0.0, 240.0, 60.0)
+    let window = Window.new(WindowId { value: 2 }, WindowOptions { bounds: .Windowed { bounds }, title: "parity" })?
+    window.scene.native_text = true
+    let painted = window.render(text("Hello World").font_size(px(16.0)))?
+    let fitted = fit_text_runs_with(painted.batches, wider_native_measure)
+    let narrow_w: f32 = 0.0
+    let wide_w: f32 = 0.0
+    for batch in painted.batches {
+        if batch is .TextRuns(items) {
+            for item in items { narrow_w = item.bounds.size().width.value }
+        }
+    }
+    for batch in fitted {
+        if batch is .TextRuns(items) {
+            for item in items { wide_w = item.bounds.size().width.value }
+        }
+    }
+    assert narrow_w == 88.0
+    assert wide_w == 115.0
+
+    let already_wide = fit_text_runs_with([.TextRuns([
+        TextRun { bounds: native_test_bounds(4.0, 8.0, 200.0, 20.0), text: "hi", font_size: px(16.0), color: rgb(0) },
+    ])], wider_native_measure)
+    if already_wide[0] is .TextRuns(runs) {
+        assert runs[0].bounds.origin() == point(px(4.0), px(8.0))
+        assert runs[0].bounds.size() == size(px(200.0), px(20.0))
+    } else {
+        assert false
+    }
+
+    let layered = compile_frame(fit_text_runs_with([
+        .TextRuns([
+            TextRun { bounds: native_test_bounds(0.0, 0.0, 88.0, 20.0), text: "Hello World", font_size: px(16.0), color: rgb(0) },
+        ]),
+        .Quads([
+            Quad { bounds: native_test_bounds(100.0, 0.0, 40.0, 20.0), background: .Some(rgb(0xFFFFFF)) },
+        ]),
+    ], wider_native_measure), 1.0)
+    assert layered.runs.len() == 1
+    assert layered.quads.len() == 1
+    let run_clip = std.simd.f32x4.to_array(layered.runs[0].clip)
+    let run_band = std.f32.to_bits(run_clip[1])
+    let quad_band = (layered.quads[0].flags >> 8) & 0xFF
+    assert quad_band > run_band
+
+    window.ui.text_system.metrics.advance = 0.625
+    window.ui.text_system.clear_caches()
+    let calibrated = window.render(text("Hello World").font_size(px(16.0)))?
+    let calibrated_w: f32 = 0.0
+    for batch in calibrated.batches {
+        if batch is .TextRuns(items) {
+            for item in items { calibrated_w = item.bounds.size().width.value }
+        }
+    }
+    assert calibrated_w == 110.0
+}
+
+test "native window text parity methods handle headless windows without crashing" {
+    provide { ui.WindowHost } {
+        let bounds = native_test_bounds(0.0, 0.0, 120.0, 40.0)
+        let window = Window.new(WindowId { value: 3 }, WindowOptions { bounds: .Windowed { bounds }, title: "headless" })?
+        window.scene.native_text = true
+        let painted = window.render(text("parity").font_size(px(14.0)))?
+        let native = NativeWindow { handle: 0, wakeup: WakeupHandle.headless(), window, pointer: point(px(0.0), px(0.0)) }
+        defer {
+            if move native.close() is .Err(open_window) {
+                let NativeWindow { wakeup, .. } = move open_window
+                wakeup.close()
+                assert false
+            }
+        }
+        assert native.calibrate_text_metrics() == 0.5
+        let compiled = native.compile_frame(painted.batches)
+        assert compiled.runs.len() == 1
+        assert native.present(compiled) == 0
+    }
+}

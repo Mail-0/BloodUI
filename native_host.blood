@@ -469,6 +469,66 @@ pub linear struct NativeWindow {
     priv a11y_focus: Option<u64> = .None
 }
 
+priv fn native_text_advance_ratio(measured: f32, char_count: u64, font_size: f32) -> Option<f32> {
+    if char_count == 0 || !measured.is_finite() || measured <= 0.0 || !font_size.is_finite() || font_size <= 0.0 {
+        return .None
+    }
+    let ratio = measured / (char_count.to_f32() * font_size)
+    if ratio.is_finite() && ratio > 0.0 { .Some(ratio) } else { .None }
+}
+
+priv fn calibrate_window_text_metrics(handle: u64, mut window: Window) -> f32 needs { ui.WindowHost } {
+    if handle == 0 { return window.ui.text_system.metrics.advance }
+    let sample_size = 16.0f32
+    let family = std.bytes.of_str("monospace")
+    let wide = std.bytes.of_str("MMMMMMMMMM")
+    let ascii = std.bytes.of_str("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    let wide_px = ui.WindowHost.measure_text(handle, wide.view_of(), sample_size, ui.FACE_MONO.to_u64(), family.view_of())
+    let ascii_px = ui.WindowHost.measure_text(handle, ascii.view_of(), sample_size, ui.FACE_MONO.to_u64(), family.view_of())
+    let best: Option<f32> = .None
+    if native_text_advance_ratio(wide_px, 10, sample_size) is .Some(r) {
+        best = .Some(r)
+    }
+    if native_text_advance_ratio(ascii_px, 62, sample_size) is .Some(r) {
+        best = match best {
+            .Some(prev) => .Some(std.num.max(prev, r))
+            .None => .Some(r)
+        }
+    }
+    let .Some(calibrated) = best else { return window.ui.text_system.metrics.advance }
+    if window.ui.text_system.metrics.advance != calibrated {
+        window.ui.text_system.metrics.advance = calibrated
+        window.ui.text_system.clear_caches()
+        window.invalidate()
+    }
+    calibrated
+}
+
+pub fn fit_text_runs_with(batches: Vec<PrimitiveBatch>, measure: fn(str, Pixels, Font) -> Pixels) -> Vec<PrimitiveBatch> {
+    let fitted: Vec<PrimitiveBatch> = Vec.with_capacity<PrimitiveBatch>(batches.len())
+    for batch in batches {
+        match batch {
+            .TextRuns(items) => {
+                let runs: Vec<TextRun> = Vec.with_capacity<TextRun>(items.len())
+                for item in items {
+                    let run = item.clone()
+                    if !run.text.is_empty() && run.font_size.value > 0.0 {
+                        let measured = measure(run.text, run.font_size, run.font)
+                        if measured.value.is_finite() && measured.value > 0.0 {
+                            let target_w = std.num.max(run.bounds.size().width.value, std.f32.ceil(measured.value))
+                            run.bounds = Bounds.new(run.bounds.origin(), size(px(target_w), run.bounds.size().height))
+                        }
+                    }
+                    runs.push(move run)
+                }
+                fitted.push(.TextRuns(move runs))
+            }
+            other => fitted.push(other.clone())
+        }
+    }
+    fitted
+}
+
 pub fn NativeWindow.open(id: WindowId, options: WindowOptions) -> NativeWindow needs { ui.WindowHost } fails { WindowError, NativeWindowError } {
     let window = Window.new(id, options)?
     let rect = native_rect(window.bounds().bounds(), window.scale_factor())
@@ -480,7 +540,42 @@ pub fn NativeWindow.open(id: WindowId, options: WindowOptions) -> NativeWindow n
     if handle == 0 { fail NativeWindowError.OpenFailed }
     if options.bounds is .Fullscreen { let _ = ui.WindowHost.toggle_fullscreen(handle) }
     window.scene.native_text = true
+    let _ = calibrate_window_text_metrics(handle, mut window)
     NativeWindow { handle, wakeup: WakeupHandle.for_native(handle), window, pointer: point(px(0.0), px(0.0)) }
+}
+
+pub fn NativeWindow.calibrate_text_metrics(mut native: NativeWindow) -> f32 needs { ui.WindowHost } {
+    calibrate_window_text_metrics(native.handle, mut native.window)
+}
+
+pub fn NativeWindow.fit_text_runs(native: NativeWindow, batches: Vec<PrimitiveBatch>) -> Vec<PrimitiveBatch> needs { ui.WindowHost } {
+    if native.handle == 0 { return batches.clone() }
+    let fitted: Vec<PrimitiveBatch> = Vec.with_capacity<PrimitiveBatch>(batches.len())
+    for batch in batches {
+        match batch {
+            .TextRuns(items) => {
+                let runs: Vec<TextRun> = Vec.with_capacity<TextRun>(items.len())
+                for item in items {
+                    let run = item.clone()
+                    if !run.text.is_empty() && run.font_size.value > 0.0 {
+                        let measured = native.measure_text(run.text, run.font_size, run.font)
+                        if measured.value.is_finite() && measured.value > 0.0 {
+                            let target_w = std.num.max(run.bounds.size().width.value, std.f32.ceil(measured.value))
+                            run.bounds = Bounds.new(run.bounds.origin(), size(px(target_w), run.bounds.size().height))
+                        }
+                    }
+                    runs.push(move run)
+                }
+                fitted.push(.TextRuns(move runs))
+            }
+            other => fitted.push(other.clone())
+        }
+    }
+    fitted
+}
+
+pub fn NativeWindow.compile_frame(native: NativeWindow, batches: Vec<PrimitiveBatch>) -> NativeFrame needs { ui.WindowHost } {
+    compile_frame(native.fit_text_runs(batches), native.window.scale_factor())
 }
 
 pub fn NativeWindow.wakeup_handle(native: NativeWindow) -> WakeupHandle { native.wakeup.share() }
